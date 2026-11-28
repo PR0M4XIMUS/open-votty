@@ -68,6 +68,7 @@ Config :: struct {
 	platform:      string,
 	persistent:    bool,
 	integration:   bool, // inject prompt markers into bash and zsh
+	restore:       bool, // reopen the nodes of the last session
 	stats:         bool,
 	image_memory:  int, // bytes for all panes together
 	bindings:      [dynamic]Binding,
@@ -201,6 +202,7 @@ config_defaults :: proc(c: ^Config) {
 	c.platform = strings.clone("auto")
 	c.persistent = true
 	c.integration = true
+	c.restore = true
 	c.image_memory = 320 << 20
 	for d in DEFAULT_BINDINGS {
 		b, _ := parse_keys(d.keys)
@@ -319,6 +321,8 @@ config_set :: proc(c: ^Config, key, val: string) -> bool {
 		v, ok := strconv.parse_int(val)
 		if !ok || v < 1 || v > 16384 do return false
 		c.image_memory = v << 20
+	case key == "restore_session":
+		c.restore = parse_bool(val) or_return
 	case key == "shell_integration":
 		c.integration = parse_bool(val) or_return
 	case key == "stats":

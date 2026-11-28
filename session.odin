@@ -1,0 +1,228 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "term"
+
+// one record per line, fields split by tabs with \ escapes:
+//   node ID X Y NAME           a workspace on the canvas
+//   tab ID TREE...             a tab of that node: L CWD for a pane, S STACK RATIO then both children
+//   edge FROM TO KIND COMMAND
+//   current ID
+session_path :: proc(allocator := context.temp_allocator) -> string {
+	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
+		return strings.concatenate({x, "/votty/session"}, allocator)
+	}
+	return strings.concatenate({os.get_env("HOME", context.temp_allocator), "/.local/state/votty/session"}, allocator)
+}
+
+@(private = "file")
+field :: proc(sb: ^strings.Builder, s: string) {
+	strings.write_byte(sb, '\t')
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case '\\':
+			strings.write_string(sb, "\\\\")
+		case '\t':
+			strings.write_string(sb, "\\t")
+		case '\n':
+			strings.write_string(sb, "\\n")
+		case:
+			strings.write_byte(sb, s[i])
+		}
+	}
+}
+
+@(private = "file")
+unfield :: proc(s: string) -> string {
+	if strings.index_byte(s, '\\') < 0 do return s
+	sb := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == '\\' && i + 1 < len(s) {
+			i += 1
+			switch s[i] {
+			case 't':
+				strings.write_byte(&sb, '\t')
+			case 'n':
+				strings.write_byte(&sb, '\n')
+			case:
+				strings.write_byte(&sb, s[i])
+			}
+			continue
+		}
+		strings.write_byte(&sb, s[i])
+	}
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+write_tree :: proc(sb: ^strings.Builder, n: ^Node) {
+	if n.pane != nil {
+		field(sb, "L")
+		field(sb, term.pty_cwd(n.pane.pty, context.temp_allocator))
+		return
+	}
+	field(sb, "S")
+	field(sb, "1" if n.stack else "0")
+	field(sb, fmt.tprintf("%.3f", n.ratio))
+	write_tree(sb, n.kids[0])
+	write_tree(sb, n.kids[1])
+}
+
+session_save :: proc(app: ^App) {
+	// closing every node means the next start is a fresh one
+	if len(app.spaces) == 0 {
+		os.remove(session_path())
+		return
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	for ws in app.spaces {
+		strings.write_string(&sb, "node")
+		field(&sb, fmt.tprintf("%d", ws.id))
+		field(&sb, fmt.tprintf("%.0f", ws.pos.x))
+		field(&sb, fmt.tprintf("%.0f", ws.pos.y))
+		field(&sb, string(ws.name[:]))
+		strings.write_byte(&sb, '\n')
+		for t in ws.tabs {
+			strings.write_string(&sb, "tab")
+			field(&sb, fmt.tprintf("%d", ws.id))
+			write_tree(&sb, t.root)
+			strings.write_byte(&sb, '\n')
+		}
+	}
+	for e in app.edges {
+		strings.write_string(&sb, "edge")
+		field(&sb, fmt.tprintf("%d", e.from))
+		field(&sb, fmt.tprintf("%d", e.to))
+		field(&sb, "pipe" if e.kind == .Pipe else "after")
+		field(&sb, string(e.command[:]))
+		strings.write_byte(&sb, '\n')
+	}
+	if ws := cur_space(app); ws != nil do fmt.sbprintf(&sb, "current\t%d\n", ws.id)
+	path := session_path()
+	dir := path[:strings.last_index_byte(path, '/')]
+	os.make_directory_all(dir)
+	// write then rename so a crash never leaves half a session
+	tmp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
+	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) != nil do return
+	os.rename(tmp, path)
+}
+
+@(private = "file")
+Tree_Reader :: struct {
+	fields: []string,
+	at:     int,
+}
+
+@(private = "file")
+next :: proc(r: ^Tree_Reader) -> (string, bool) {
+	if r.at >= len(r.fields) do return "", false
+	r.at += 1
+	return unfield(r.fields[r.at - 1]), true
+}
+
+// builds a layout tree; leaves open shells in their saved directories
+@(private = "file")
+read_tree :: proc(app: ^App, r: ^Tree_Reader, depth := 0) -> ^Node {
+	if depth > 32 do return nil
+	kind, ok := next(r)
+	if !ok do return nil
+	switch kind {
+	case "L":
+		cwd, cok := next(r)
+		if !cok do return nil
+		if !os.is_dir(cwd) do cwd = ""
+		_, _, w, h := tab_area(app)
+		return make_leaf(app, w, h, cwd)
+	case "S":
+		stack_s, sok := next(r)
+		ratio_s, rok := next(r)
+		if !sok || !rok do return nil
+		a := read_tree(app, r, depth + 1)
+		b := read_tree(app, r, depth + 1)
+		// a side that failed to open collapses into the other
+		if a == nil || b == nil do return a if a != nil else b
+		n := new(Node)
+		n.stack = stack_s == "1"
+		ratio, _ := strconv.parse_f32(ratio_s)
+		n.ratio = clamp(ratio, 0.1, 0.9)
+		n.kids = {a, b}
+		a.parent = n
+		b.parent = n
+		return n
+	}
+	return nil
+}
+
+@(private = "file")
+first_leaf :: proc(n: ^Node) -> ^Node {
+	n := n
+	for n.pane == nil do n = n.kids[0]
+	return n
+}
+
+// rebuilds the saved nodes; false when there was nothing usable
+session_load :: proc(app: ^App) -> bool {
+	data, err := os.read_entire_file(session_path(), context.temp_allocator)
+	if err != nil do return false
+	current := -1
+	text := string(data)
+	for line in strings.split_lines_iterator(&text) {
+		f := strings.split(line, "\t", context.temp_allocator)
+		switch f[0] {
+		case "node":
+			if len(f) < 5 do continue
+			id, ok := strconv.parse_int(f[1])
+			if !ok || id <= 0 || space_of(app, id) != nil do continue
+			x, _ := strconv.parse_f32(f[2])
+			y, _ := strconv.parse_f32(f[3])
+			ws := new(Workspace)
+			ws.id = id
+			ws.pos = {x, y}
+			append(&ws.name, unfield(f[4]))
+			append(&app.spaces, ws)
+			app.next_id = max(app.next_id, id)
+		case "tab":
+			if len(f) < 3 do continue
+			id, _ := strconv.parse_int(f[1])
+			ws := space_of(app, id)
+			if ws == nil do continue
+			app.space = space_index(app, ws)
+			r := Tree_Reader{f[2:], 0}
+			root := read_tree(app, &r)
+			if root == nil do continue
+			for l in tab_panes_of(root) do l.pane.space = ws
+			t := new(Tab)
+			t.root = root
+			t.focus = first_leaf(root)
+			append(&ws.tabs, t)
+		case "edge":
+			if len(f) < 5 do continue
+			from, _ := strconv.parse_int(f[1])
+			to, _ := strconv.parse_int(f[2])
+			add_edge(app, from, to, .Pipe if f[3] == "pipe" else .After, unfield(f[4]))
+		case "current":
+			if len(f) > 1 do current, _ = strconv.parse_int(f[1])
+		}
+	}
+	// nodes whose tabs all failed to open are dropped
+	#reverse for ws, i in app.spaces {
+		if len(ws.tabs) > 0 do continue
+		remove_edges(app, ws.id)
+		ordered_remove(&app.spaces, i)
+		free_space(ws)
+	}
+	if len(app.spaces) == 0 do return false
+	app.space = 0
+	if ws := space_of(app, current); ws != nil do app.space = space_index(app, ws)
+	layout(app)
+	return true
+}
+
+tab_panes_of :: proc(root: ^Node) -> []^Node {
+	nodes := make([dynamic]^Node, context.temp_allocator)
+	leaves(root, &nodes)
+	return nodes[:]
+}

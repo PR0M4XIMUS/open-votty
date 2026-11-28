@@ -603,8 +603,11 @@ main :: proc() {
 	install_callbacks(app)
 	if !ctl_start(app) do fmt.eprintln("votty: control socket unavailable")
 	defer ctl_stop(app)
-	if new_workspace(app) == nil do os.exit(1)
+	// a one-off command never touches the saved session
+	use_session := app.cfg.restore && len(app.command) == 0
+	if !(use_session && session_load(app)) && new_workspace(app) == nil do os.exit(1)
 	defer {
+		if use_session do session_save(app)
 		for len(app.spaces) > 0 do close_workspace(app)
 		delete(app.spaces)
 		delete(app.tab_hits)
