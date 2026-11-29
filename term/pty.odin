@@ -276,6 +276,23 @@ pty_free :: proc(p: ^Pty) {
 	free(p)
 }
 
+TIOCGPGRP :: 0x540F
+
+// name of the program in the terminal's foreground process group
+pty_foreground :: proc(p: ^Pty, allocator := context.allocator) -> string {
+	pgrp: i32
+	if linux.ioctl(p.master, TIOCGPGRP, uintptr(&pgrp)) != 0 || pgrp <= 0 do return ""
+	buf: [64]u8
+	path := fmt.bprintf(buf[:], "/proc/%d/comm\x00", pgrp)
+	fd, err := linux.open(cstring(raw_data(path)), {})
+	if err != nil do return ""
+	defer linux.close(fd)
+	out: [64]u8
+	n, rerr := linux.read(fd, out[:])
+	if rerr != nil || n <= 0 do return ""
+	return strings.clone(strings.trim_space(string(out[:n])), allocator)
+}
+
 // working directory of the child, read from procfs
 pty_cwd :: proc(p: ^Pty, allocator := context.allocator) -> string {
 	buf: [64]u8

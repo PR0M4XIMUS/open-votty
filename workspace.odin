@@ -216,6 +216,7 @@ new_workspace :: proc(app: ^App, cwd := "", command: []string = nil, name := "",
 	append(&ws.tabs, t)
 	if !activate do app.space = prev
 	layout(app)
+	emit_event(app, "opened", ws)
 	return ws
 }
 
@@ -278,6 +279,7 @@ remove_pane :: proc(app: ^App, p: ^Pane) {
 			}
 			if len(ws.tabs) == 0 {
 				if app.ov.sel == ws do app.ov.sel = nil
+				emit_event(app, "closed", ws)
 				remove_edges(app, ws.id)
 				ordered_remove(&app.spaces, wi)
 				free_space(ws)

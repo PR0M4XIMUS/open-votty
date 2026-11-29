@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:c"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -27,6 +28,7 @@ Ctl_Waiter :: struct {
 	conn:     posix.FD,
 	node:     int,
 	finished: int, // the node's finish count when the wait began
+	idle:     time.Duration, // resolve once the node has been quiet this long
 	deadline: time.Tick,
 }
 
@@ -38,6 +40,7 @@ Ctl :: struct {
 	lock:    sync.Mutex,
 	queue:   [dynamic]Ctl_Request,
 	waiters: [dynamic]Ctl_Waiter,
+	subs:    [dynamic]posix.FD, // connections streaming events
 }
 
 escape_field :: proc(s: string, sb: ^strings.Builder) {
@@ -128,8 +131,10 @@ ctl_stop :: proc(app: ^App) {
 		free_request(r)
 	}
 	for w in c.waiters do posix.close(w.conn)
+	for fd in c.subs do posix.close(fd)
 	delete(c.queue)
 	delete(c.waiters)
+	delete(c.subs)
 	delete(c.path)
 }
 
@@ -208,12 +213,20 @@ ctl_process :: proc(app: ^App) {
 	c.queue = {}
 	sync.unlock(&c.lock)
 	for r in reqs {
-		ok, body, wait := ctl_handle(app, r.args)
-		if wait.node != 0 {
-			wait.conn = r.conn
-			append(&c.waiters, wait)
-		} else {
-			reply(r.conn, ok, body)
+		res := ctl_handle(app, r.args)
+		switch {
+		case res.subscribe:
+			// the connection stays open and receives one json line per event
+			flags := posix.fcntl(r.conn, .GETFL)
+			posix.fcntl(r.conn, .SETFL, flags | posix.O_NONBLOCK)
+			send_all(r.conn, "ok\n")
+			append(&c.subs, r.conn)
+		case res.wait.node != 0:
+			w := res.wait
+			w.conn = r.conn
+			append(&c.waiters, w)
+		case:
+			reply(r.conn, res.ok, res.body)
 		}
 		free_request(r)
 	}
@@ -221,7 +234,51 @@ ctl_process :: proc(app: ^App) {
 	ctl_resolve(app)
 }
 
-// answers waits whose node finished, closed or ran out of time
+@(private = "file")
+send_all :: proc(conn: posix.FD, s: string) -> bool {
+	data := transmute([]u8)s
+	for len(data) > 0 {
+		n := posix.write(conn, raw_data(data), uint(len(data)))
+		if n <= 0 do return false
+		data = data[n:]
+	}
+	return true
+}
+
+// tells every subscriber about something that happened to a node
+emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
+	c := &app.ctl
+	if len(c.subs) == 0 do return
+	Event :: struct {
+		event:  string `json:"event"`,
+		node:   int `json:"node"`,
+		name:   string `json:"name"`,
+		status: string `json:"status"`,
+		exit:   Maybe(int) `json:"exit"`,
+		text:   string `json:"text,omitempty"`,
+	}
+	ev := Event{kind, ws.id, string(ws.name[:]), status_word(ws), nil, extra}
+	if ws.has_exit do ev.exit = ws.exit_code
+	data, err := json.marshal(ev, allocator = context.temp_allocator)
+	if err != nil do return
+	line := fmt.tprintf("%s\n", string(data))
+	#reverse for fd, i in c.subs {
+		// a subscriber that cannot keep up or went away is dropped
+		if !send_all(fd, line) {
+			posix.close(fd)
+			unordered_remove(&c.subs, i)
+		}
+	}
+}
+
+// newest output time across a node's panes
+last_output :: proc(ws: ^Workspace) -> time.Tick {
+	last: time.Tick
+	for t in ws.tabs do for n in tab_panes(t) do if time.tick_diff(last, n.pane.out_tick) > 0 do last = n.pane.out_tick
+	return last
+}
+
+// answers waits whose node finished, went quiet, closed or ran out of time
 ctl_resolve :: proc(app: ^App) {
 	c := &app.ctl
 	#reverse for w, i in c.waiters {
@@ -229,7 +286,9 @@ ctl_resolve :: proc(app: ^App) {
 		switch {
 		case ws == nil:
 			reply(w.conn, false, "node closed")
-		case ws.finished > w.finished:
+		case w.idle > 0 && time.tick_since(last_output(ws)) >= w.idle:
+			reply(w.conn, true, "idle")
+		case w.idle == 0 && ws.finished > w.finished:
 			reply(w.conn, ws.exit_code == 0, fmt.tprintf("exit %d", ws.exit_code))
 		case w.deadline != {} && time.tick_diff(w.deadline, time.tick_now()) > 0:
 			reply(w.conn, false, "timeout")
@@ -240,13 +299,18 @@ ctl_resolve :: proc(app: ^App) {
 	}
 }
 
-// the soonest wait deadline, so the main loop wakes for it
+// the soonest moment a wait can resolve on its own, so the main loop wakes for it
 ctl_next_deadline :: proc(app: ^App) -> (f64, bool) {
 	best := f64(-1)
+	consider :: proc(best: ^f64, at: time.Tick) {
+		d := max(time.duration_seconds(time.tick_diff(time.tick_now(), at)), 0)
+		if best^ < 0 || d < best^ do best^ = d
+	}
 	for w in app.ctl.waiters {
-		if w.deadline == {} do continue
-		d := time.duration_seconds(time.tick_diff(time.tick_now(), w.deadline))
-		if best < 0 || d < best do best = max(d, 0)
+		if w.deadline != {} do consider(&best, w.deadline)
+		if w.idle > 0 {
+			if ws := space_of(app, w.node); ws != nil do consider(&best, time.tick_add(last_output(ws), w.idle))
+		}
 	}
 	return best, best >= 0
 }
@@ -277,11 +341,11 @@ option :: proc(args: ^[dynamic]string, name: string) -> (string, bool) {
 	return "", false
 }
 
-@(private = "file")
+// a node by id or by name
 node_arg :: proc(app: ^App, s: string) -> ^Workspace {
-	id, ok := strconv.parse_int(s, 10)
-	if !ok do return nil
-	return space_of(app, id)
+	if id, ok := strconv.parse_int(s, 10); ok do return space_of(app, id)
+	for ws in app.spaces do if string(ws.name[:]) == s do return ws
+	return nil
 }
 
 status_word :: proc(ws: ^Workspace) -> string {
@@ -300,44 +364,125 @@ status_word :: proc(ws: ^Workspace) -> string {
 	return "idle"
 }
 
-node_line :: proc(ws: ^Workspace) -> string {
-	cwd := ""
-	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil do cwd = term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
-	exit := fmt.tprintf("%d", ws.exit_code) if ws.has_exit else "-"
-	return fmt.tprintf("%d\t%s\t%s\t%s\t%s\t%s", ws.id, string(ws.name[:]), status_word(ws), exit, cwd, string(ws.note[:]))
+Node_Info :: struct {
+	id:          int `json:"id"`,
+	name:        string `json:"name"`,
+	status:      string `json:"status"`,
+	exit:        Maybe(int) `json:"exit"`,
+	duration_ms: int `json:"duration_ms"`,
+	cwd:         string `json:"cwd"`,
+	branch:      string `json:"branch"`,
+	program:     string `json:"program"`,
+	note:        string `json:"note"`,
+	attention:   bool `json:"attention"`,
+	idle_ms:     int `json:"idle_ms"`,
+	tabs:        int `json:"tabs"`,
+	current:     bool `json:"current"`,
+	cursor:      int `json:"cursor"`, // where read --since picks up
 }
 
-CTL_HELP :: `commands:
-  list                                   id, name, status, exit, cwd, note per node
-  new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]
-                                         --worktree gives the node its own git worktree
-  close ID | rename ID NAME | focus ID | overview
-  send ID TEXT [--enter] [--wait]        type into a node; TEXT - reads stdin;
-                                         --wait returns when that command finishes
-  paste ID TEXT                          bracketed paste into a node
-  read ID [--last] [--lines N]           screen text, or the last command output
-  status ID
-  wait ID [--timeout SECONDS]            until the node's next command finishes
-  link FROM TO pipe|after [CMD] | unlink FROM [TO]
-  notify ID TEXT                         flag a node as needing attention
-ID may be "self" inside votty.`
+node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
+	n.id = ws.id
+	n.name = string(ws.name[:])
+	n.status = status_word(ws)
+	if ws.has_exit do n.exit = ws.exit_code
+	n.duration_ms = int(ws.duration / time.Millisecond)
+	n.note = string(ws.note[:])
+	n.attention = ws.attention
+	n.tabs = len(ws.tabs)
+	n.current = ws == cur_space(app)
+	if last := last_output(ws); last != {} do n.idle_ms = int(time.tick_since(last) / time.Millisecond)
+	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
+		p := t.focus.pane
+		n.cwd = term.pty_cwd(p.pty, context.temp_allocator)
+		n.branch = git_branch(n.cwd)
+		n.program = term.pty_foreground(p.pty, context.temp_allocator)
+		n.cursor = read_end(p.vt)
+	}
+	return
+}
 
-// one request; a wait returns a waiter instead of a reply
-ctl_handle :: proc(app: ^App, raw: []string) -> (ok: bool, body: string, wait: Ctl_Waiter) {
-	if len(raw) == 0 do return false, CTL_HELP, {}
+node_line :: proc(app: ^App, ws: ^Workspace) -> string {
+	n := node_info(app, ws)
+	exit := fmt.tprintf("%d", ws.exit_code) if ws.has_exit else "-"
+	return fmt.tprintf("%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s", n.id, n.name, n.status, exit, n.program, n.branch, n.cwd, n.note)
+}
+
+to_json :: proc(v: any) -> string {
+	data, err := json.marshal(v, {pretty = false}, context.temp_allocator)
+	if err != nil do return "null"
+	return string(data)
+}
+
+// the line reads stop at: the cursor's line on the main screen, the bottom on the alternate one
+read_end :: proc(vt: ^term.Term) -> int {
+	if vt.scr == &vt.alt do return term.last_line(vt) + 1
+	return vt.hist.total + vt.cur.y
+}
+
+CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
+  list [--json]                          one line per node: id name status exit program branch cwd note
+  status NODE [--json]
+  new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]
+                                         prints the new id; --worktree gives it its own git worktree
+  up FILE                                create the nodes and links a team file describes
+  close NODE | rename NODE NAME | focus NODE | overview
+  send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
+                                         --wait returns when that command finishes
+  paste NODE TEXT                        bracketed paste into a node
+  read NODE [--last | --lines N | --since CURSOR] [--json]
+                                         screen text, the last command's output, or
+                                         lines after a cursor (--json returns the next cursor)
+  wait NODE [--idle SECONDS] [--timeout SECONDS]
+                                         until the next command finishes, or the node is quiet
+  link FROM TO pipe|after [CMD] | unlink FROM [TO]
+  notify NODE TEXT                       flag a node as needing attention
+  events                                 stream node events as json lines
+  init [FILE]                            describe votty to agents at the end of AGENTS.md`
+
+Ctl_Result :: struct {
+	ok:        bool,
+	body:      string,
+	wait:      Ctl_Waiter,
+	subscribe: bool,
+}
+
+@(private = "file")
+fail :: proc(msg: string, args: ..any) -> Ctl_Result {
+	return {ok = false, body = fmt.tprintf(msg, ..args)}
+}
+
+@(private = "file")
+done :: proc(body := "") -> Ctl_Result {
+	return {ok = true, body = body}
+}
+
+ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
+	if len(raw) == 0 do return fail(CTL_HELP)
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, ..raw[1:])
 	app.dirty = true
+	as_json := flag(&args, "--json")
 	switch raw[0] {
 	case "help":
-		return true, CTL_HELP, {}
+		return done(CTL_HELP)
 	case "list":
+		if as_json {
+			infos := make([]Node_Info, len(app.spaces), context.temp_allocator)
+			for ws, i in app.spaces do infos[i] = node_info(app, ws)
+			return done(to_json(infos))
+		}
 		sb := strings.builder_make(context.temp_allocator)
-		for ws in app.spaces do fmt.sbprintf(&sb, "%s\n", node_line(ws))
-		return true, strings.to_string(sb), {}
+		for ws in app.spaces do fmt.sbprintf(&sb, "%s\n", node_line(app, ws))
+		return done(strings.to_string(sb))
 	case "overview":
 		overview_toggle(app)
-		return true, "", {}
+		return done()
+	case "events":
+		return {ok = true, subscribe = true}
+	case "up":
+		if len(args) < 2 do return fail("usage: up FILE")
+		return team_up(app, args[0], args[1])
 	case "new":
 		name, _ := option(&args, "--name")
 		cwd, _ := option(&args, "--cwd")
@@ -350,40 +495,33 @@ ctl_handle :: proc(app: ^App, raw: []string) -> (ok: bool, body: string, wait: C
 			cmd = args[i + 1:]
 			break
 		}
-		if has_branch {
-			dir, err := make_worktree(cwd if cwd != "" else focused_cwd(app), branch)
-			if err != "" do return false, err, {}
-			cwd = dir
-			if name == "" do name = filepath.base(dir)
-		}
-		ws := new_workspace(app, cwd, cmd, name, !bg)
-		if ws == nil do return false, "cannot start the node", {}
-		if app.ov.open do app.ov.sel = ws
-		return true, fmt.tprintf("%d", ws.id), {}
+		ws, err := open_node_with(app, name, cwd, has_branch, branch, cmd, !bg)
+		if ws == nil do return fail("%s", err)
+		return done(fmt.tprintf("%d", ws.id))
 	case "link":
-		if len(args) < 3 do return false, "usage: link FROM TO pipe|after [CMD]", {}
+		if len(args) < 3 do return fail("usage: link FROM TO pipe|after [CMD]")
 		a, b := node_arg(app, args[0]), node_arg(app, args[1])
-		if a == nil || b == nil do return false, "no such node", {}
+		if a == nil || b == nil do return fail("no such node")
 		kind: Edge_Kind
 		switch args[2] {
 		case "pipe":
 			kind = .Pipe
 		case "after":
 			kind = .After
-			if len(args) < 4 do return false, "an after link needs a command", {}
+			if len(args) < 4 do return fail("an after link needs a command")
 		case:
-			return false, "kind must be pipe or after", {}
+			return fail("kind must be pipe or after")
 		}
 		cmd := strings.join(args[3:], " ", context.temp_allocator) if len(args) > 3 else ""
-		if !add_edge(app, a.id, b.id, kind, cmd) do return false, "cannot link a node to itself", {}
-		return true, "", {}
+		if !add_edge(app, a.id, b.id, kind, cmd) do return fail("cannot link a node to itself")
+		return done()
 	case "unlink":
-		if len(args) < 1 do return false, "usage: unlink FROM [TO]", {}
+		if len(args) < 1 do return fail("usage: unlink FROM [TO]")
 		a := node_arg(app, args[0])
-		if a == nil do return false, "no such node", {}
+		if a == nil do return fail("no such node")
 		if len(args) > 1 {
 			b := node_arg(app, args[1])
-			if b == nil do return false, "no such node", {}
+			if b == nil do return fail("no such node")
 			#reverse for &e, i in app.edges do if e.from == a.id && e.to == b.id {
 				delete(e.command)
 				ordered_remove(&app.edges, i)
@@ -391,85 +529,143 @@ ctl_handle :: proc(app: ^App, raw: []string) -> (ok: bool, body: string, wait: C
 		} else {
 			remove_edges(app, a.id, from_only = true)
 		}
-		return true, "", {}
+		return done()
 	}
 	// everything else acts on one node
-	if len(args) < 1 do return false, fmt.tprintf("usage: %s ID ...", raw[0]), {}
+	if len(args) < 1 do return fail("usage: %s NODE ...", raw[0])
 	ws := node_arg(app, args[0])
-	if ws == nil do return false, "no such node", {}
+	if ws == nil do return fail("no such node %q", args[0])
 	rest := args[1:]
+	pane: ^Pane
+	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil do pane = t.focus.pane
 	switch raw[0] {
 	case "close":
 		close_space(app, ws)
-		return true, "", {}
+		return done()
 	case "rename":
-		if len(rest) < 1 do return false, "usage: rename ID NAME", {}
+		if len(rest) < 1 do return fail("usage: rename NODE NAME")
 		clear(&ws.name)
 		append(&ws.name, strings.join(rest, " ", context.temp_allocator))
-		return true, "", {}
+		return done()
 	case "focus":
 		open_node(app, ws)
-		return true, "", {}
+		return done()
 	case "status":
-		return true, node_line(ws), {}
+		if as_json do return done(to_json(node_info(app, ws)))
+		return done(node_line(app, ws))
 	case "notify":
-		set_note(ws, strings.join(rest, " ", context.temp_allocator))
+		text := strings.join(rest, " ", context.temp_allocator)
+		set_note(ws, text)
 		ws.attention = true
+		emit_event(app, "attention", ws, text)
 		if !app.focused do glfw.RequestWindowAttention(app.win)
-		return true, "", {}
+		return done()
 	case "send", "paste":
 		enter := flag(&args, "--enter")
 		and_wait := flag(&args, "--wait")
 		rest = args[1:]
-		if len(rest) < 1 do return false, "nothing to send", {}
+		if len(rest) < 1 do return fail("nothing to send")
+		if pane == nil do return fail("node has no pane")
 		text := strings.join(rest, " ", context.temp_allocator)
-		t := ws.tabs[ws.cur]
-		if t == nil || t.focus == nil do return false, "node has no pane", {}
 		out := make([dynamic]u8, context.temp_allocator)
 		if raw[0] == "paste" {
-			term.encode_paste(t.focus.pane.vt, text, &out)
+			term.encode_paste(pane.vt, text, &out)
 		} else {
 			append(&out, text)
 		}
 		if enter do append(&out, '\r')
 		node_input(app, ws, out[:])
 		// registering before the command can finish avoids racing a separate wait
-		if and_wait do return true, "", Ctl_Waiter{node = ws.id, finished = ws.finished}
-		return true, "", {}
+		if and_wait do return {ok = true, wait = {node = ws.id, finished = ws.finished}}
+		return done()
 	case "read":
+		if pane == nil do return fail("node has no pane")
+		vt := pane.vt
 		last := flag(&args, "--last")
 		lines_s, has_lines := option(&args, "--lines")
-		t := ws.tabs[ws.cur]
-		if t == nil || t.focus == nil do return false, "node has no pane", {}
-		vt := t.focus.pane.vt
-		if last do return true, term.last_output(vt, context.temp_allocator), {}
-		n := vt.rows
-		if has_lines {
-			v, vok := strconv.parse_int(lines_s, 10)
-			if !vok || v < 1 do return false, "bad --lines", {}
-			n = v
+		since_s, has_since := option(&args, "--since")
+		end := read_end(vt)
+		text: string
+		switch {
+		case last:
+			text = term.last_output(vt, context.temp_allocator)
+		case has_since:
+			since, sok := strconv.parse_int(since_s, 10)
+			if !sok do return fail("bad --since")
+			// lines that left history are gone; start at the oldest one kept
+			lo := clamp(since, term.first_line(vt), end)
+			if lo < end do text = strings.trim_right(term.selection_text(vt, {lo, 0}, {end - 1, vt.cols - 1}, context.temp_allocator), "\n ")
+		case:
+			n := vt.rows
+			if has_lines {
+				v, vok := strconv.parse_int(lines_s, 10)
+				if !vok || v < 1 do return fail("bad --lines")
+				n = v
+			}
+			hi := end if vt.scr == &vt.alt else end + 1
+			lo := max(hi - n, term.first_line(vt))
+			text = strings.trim_right(term.selection_text(vt, {lo, 0}, {hi - 1, vt.cols - 1}, context.temp_allocator), "\n ")
 		}
-		// end at the cursor; rows below it are usually blank
-		hi := vt.hist.total + (vt.primary.saved.y if vt.scr == &vt.alt else vt.cur.y)
-		if vt.scr == &vt.alt do hi = term.last_line(vt)
-		lo := max(hi - n + 1, term.first_line(vt))
-		s := term.selection_text(vt, {lo, 0}, {hi, vt.cols - 1}, context.temp_allocator)
-		return true, strings.trim_right(s, "\n "), {}
+		if as_json {
+			Read :: struct {
+				text:   string `json:"text"`,
+				cursor: int `json:"cursor"`,
+			}
+			return done(to_json(Read{text, end}))
+		}
+		return done(text)
 	case "wait":
 		timeout_s, has_timeout := option(&args, "--timeout")
+		idle_s, has_idle := option(&args, "--idle")
 		w := Ctl_Waiter{node = ws.id, finished = ws.finished}
 		if has_timeout {
 			secs, sok := strconv.parse_f64(timeout_s)
-			if !sok || secs < 0 do return false, "bad --timeout", {}
+			if !sok || secs < 0 do return fail("bad --timeout")
 			w.deadline = time.tick_add(time.tick_now(), time.Duration(secs * f64(time.Second)))
 		}
-		return true, "", w
+		if has_idle {
+			secs, sok := strconv.parse_f64(idle_s)
+			if !sok || secs <= 0 do return fail("bad --idle")
+			w.idle = time.Duration(secs * f64(time.Second))
+		}
+		return {ok = true, wait = w}
 	}
-	return false, fmt.tprintf("unknown command %q\n%s", raw[0], CTL_HELP), {}
+	return fail("unknown command %q\n%s", raw[0], CTL_HELP)
+}
+
+// opens a node, optionally on a fresh worktree; the error explains a nil node
+open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: string, cmd: []string, activate: bool) -> (^Workspace, string) {
+	dir, label := cwd, name
+	if worktree {
+		wt, err := make_worktree(cwd if cwd != "" else focused_cwd(app), branch)
+		if err != "" do return nil, err
+		dir = wt
+		if label == "" do label = filepath.base(wt)
+	}
+	ws := new_workspace(app, dir, cmd, label, activate)
+	if ws == nil do return nil, "cannot start the node"
+	if app.ov.open do app.ov.sel = ws
+	return ws, ""
 }
 
 // votty ctl ...: sends one request to the running instance and prints the answer
-ctl_client :: proc(args: []string) -> int {
+ctl_client :: proc(argv: []string) -> int {
+	args := argv
+	if len(args) > 0 && args[0] == "init" do return agents_init(args[1:])
+	if len(args) > 0 && args[0] == "up" {
+		// the file is read here so relative paths resolve against it
+		if len(args) < 2 {
+			fmt.eprintln("votty ctl: usage: up FILE")
+			return 1
+		}
+		data, err := os.read_entire_file(args[1], context.temp_allocator)
+		if err != nil {
+			fmt.eprintln("votty ctl: cannot read", args[1])
+			return 1
+		}
+		abs, _ := filepath.abs(args[1], context.temp_allocator)
+		args = {"up", string(data), filepath.dir(abs)}
+	}
 	path := os.get_env("VOTTY_SOCKET", context.temp_allocator)
 	if path == "" {
 		// outside votty, talk to the newest instance of this user
@@ -522,10 +718,20 @@ ctl_client :: proc(args: []string) -> int {
 	}
 	resp := make([dynamic]u8, context.temp_allocator)
 	buf: [65536]u8
+	streaming := len(args) > 0 && args[0] == "events"
 	for {
 		n := posix.read(fd, &buf[0], len(buf))
 		if n <= 0 do break
 		append(&resp, ..buf[:n])
+		// events are printed as they arrive, after the status line
+		if streaming {
+			s := string(resp[:])
+			nl := strings.index_byte(s, '\n')
+			if nl < 0 do continue
+			if s[:nl] != "ok" do break
+			if nl + 1 < len(s) do os.write(os.stdout, resp[nl + 1:])
+			resize(&resp, nl + 1)
+		}
 	}
 	posix.close(fd)
 	s := string(resp[:])

@@ -249,8 +249,19 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	}
 
 	label, lcolor := status_label(app, ws)
-	lx := x + cw - f32(text_width(f, label)) - 8
 	name := string(ov.edit[:]) if selected && ov.renaming else string(ws.name[:])
+	// the name wins over the status text when the card is narrow
+	if f32(text_width(f, fmt.tprintf("%d  %s  %s", ws.id, name, label)) + 16) > cw {
+		short := [Node_Status]string {
+			.Idle    = "·",
+			.Running = "●",
+			.Done    = "✓",
+			.Failed  = fmt.tprintf("✗%d", ws.exit_code),
+			.Waiting = "●",
+		}
+		label = short[st]
+	}
+	lx := x + cw - f32(text_width(f, label)) - 8
 	nx := draw_text(r, f, x + 8, y + 4, fmt.tprintf("%d  ", ws.id), pack(0x6b7280, 1), lx)
 	nx = draw_text(r, f, nx, y + 4, name, pack(0xe6e8ee, 1), lx - 8)
 	caret := nx
@@ -259,13 +270,20 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	foot := string(ws.note[:])
 	if foot == "" {
 		if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
-			foot = term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
-			home := os_home()
-			if home != "" && len(foot) >= len(home) && foot[:len(home)] == home do foot = fmt.tprintf("~%s", foot[len(home):])
+			// the folder name is enough on a card; the full path is in votty ctl list
+			foot = filepath.base(term.pty_cwd(t.focus.pane.pty, context.temp_allocator))
 		}
 	}
 	fy := y + head + thumb + 3
+	// what runs in the node, and on which branch
 	tabs := fmt.tprintf("%d tab%s", len(ws.tabs), "" if len(ws.tabs) == 1 else "s")
+	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
+		prog := term.pty_foreground(t.focus.pane.pty, context.temp_allocator)
+		if prog != "" && prog != filepath.base(app.shell) do tabs = fmt.tprintf("%s · %s", prog, tabs)
+		if len(ws.note) == 0 {
+			if br := git_branch(term.pty_cwd(t.focus.pane.pty, context.temp_allocator)); br != "" do foot = fmt.tprintf("%s  ⎇ %s", foot, br)
+		}
+	}
 	tx := x + cw - f32(text_width(f, tabs)) - 8
 	draw_text(r, f, x + 8, fy, foot, pack(0xa0a7b4 if len(ws.note) == 0 else 0xf0c070, 1), tx - 8)
 	draw_text(r, f, tx, fy, tabs, pack(0x6b7280, 1))

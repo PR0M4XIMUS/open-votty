@@ -21,6 +21,7 @@ Pane :: struct {
 	x, y:   int,
 	w, h:   int,
 	exited: bool,
+	hold:   bool, // stays open after its command exits so the result can be read
 	sel:    Selection,
 	mouse_btn:  int, // button held for drag reports, -1 none
 	mouse_cell: [2]int,
@@ -79,6 +80,8 @@ App :: struct {
 	blink_on:    bool,
 	last_input:  time.Tick,
 	shell:       string,
+	frame_time:  time.Duration,
+	last_frame:  time.Tick,
 	command:     []string,
 	cfg:         Config,
 	images:      term.Image_Budget,
@@ -140,6 +143,7 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 	}
 	p.pty = pty
 	p.mouse_btn = -1
+	p.hold = len(command) > 0
 	return p
 }
 
@@ -240,6 +244,7 @@ pane_exited :: proc(app: ^App, p: ^Pane) {
 	ws.exit_code = code
 	ws.has_exit = true
 	ws.finished += 1
+	emit_event(app, "exited", ws)
 	run_after_edges(app, ws, code)
 	ctl_resolve(app)
 }
@@ -264,6 +269,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		p.cmd_tick = time.tick_now()
 		ws.has_exit = false
 		app.dirty = true
+		emit_event(app, "started", ws)
 	}
 	if sh.finished != p.seen.finished {
 		p.seen.finished = sh.finished
@@ -272,6 +278,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		ws.finished += 1
 		ws.duration = time.tick_since(p.cmd_tick) if p.cmd_tick != {} else 0
 		app.dirty = true
+		emit_event(app, "finished", ws)
 		run_after_edges(app, ws, sh.exit_code)
 	}
 	if t.notify_seq != p.seen.notify {
@@ -280,8 +287,10 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		append(&ws.note, ..t.notify[:])
 		if unseen do ws.attention = true
 		app.dirty = true
+		emit_event(app, "notify", ws, string(t.notify[:]))
 	}
 	if t.bell && unseen {
+		if !ws.attention do emit_event(app, "attention", ws, "bell")
 		ws.attention = true
 		app.dirty = true
 	}
@@ -460,6 +469,7 @@ render :: proc(app: ^App) {
 		end_frame(&app.r)
 		glfw.SwapBuffers(app.win)
 		app.dirty = false
+		app.last_frame = time.tick_now()
 		return
 	}
 	begin_frame(&app.r, int(w), int(h), bg)
@@ -475,6 +485,7 @@ render :: proc(app: ^App) {
 	app.r.stats.worst = max(app.r.stats.worst, el)
 	glfw.SwapBuffers(app.win)
 	app.dirty = false
+	app.last_frame = time.tick_now()
 }
 
 usage :: proc() {
@@ -562,10 +573,9 @@ main :: proc() {
 	}
 	defer glfw.DestroyWindow(app.win)
 	glfw.MakeContextCurrent(app.win)
-	// wayland vsync blocks on frame callbacks with some drivers; pace frames ourselves there
-	// vsync paces frames; resize callbacks only mark the window dirty, rendering
-	// from inside a wayland configure stalls presentation
-	glfw.SwapInterval(1)
+	// frames are paced by the main loop instead of a blocking swap: a hidden or covered
+	// window gets throttled by the compositor, and a vsync swap would stall everything
+	glfw.SwapInterval(0)
 	gl.load_up_to(4, 6, glfw.gl_set_proc_address)
 	glfw.SetWindowUserPointer(app.win, app)
 
@@ -600,6 +610,10 @@ main :: proc() {
 	}
 	defer delete(app.hover.url)
 	defer for c in app.cursors do if c != nil do glfw.DestroyCursor(c)
+	app.frame_time = time.Second / 60
+	if mode := glfw.GetVideoMode(glfw.GetPrimaryMonitor()); mode != nil && mode.refresh_rate > 0 {
+		app.frame_time = time.Second / time.Duration(mode.refresh_rate)
+	}
 	install_callbacks(app)
 	if !ctl_start(app) do fmt.eprintln("votty: control socket unavailable")
 	defer ctl_stop(app)
@@ -621,9 +635,11 @@ main :: proc() {
 
 	for !glfw.WindowShouldClose(app.win) && !quit_requested {
 		if app.dirty {
-			// a held synchronized update waits a little instead of spinning
-			if syncing(app) {
-				glfw.WaitEventsTimeout(0.005)
+			// wait for the next frame slot, or a little while an update is held
+			wait := app.frame_time - time.tick_since(app.last_frame)
+			if syncing(app) do wait = max(wait, 5 * time.Millisecond)
+			if wait > 0 {
+				glfw.WaitEventsTimeout(time.duration_seconds(wait))
 			} else {
 				glfw.PollEvents()
 			}
@@ -646,8 +662,15 @@ main :: proc() {
 				p.vt.gfx.changed = false
 				app.dirty = true
 			}
+			if p.exited do continue
 			if !pane_pump(app, p) {
 				pane_exited(app, p)
+				if p.hold {
+					p.exited = true
+					term.feed(p.vt, transmute([]u8)fmt.tprintf("\r\n\x1b[2m[exited %d]\x1b[0m", p.space.exit_code if p.space != nil else -1))
+					app.dirty = true
+					continue
+				}
 				remove_pane(app, p)
 				continue
 			}
@@ -657,7 +680,7 @@ main :: proc() {
 		}
 		ctl_process(app)
 		if len(app.spaces) == 0 do break
-		if app.dirty && !syncing(app) do render(app)
+		if app.dirty && !syncing(app) && time.tick_since(app.last_frame) >= app.frame_time do render(app)
 		free_all(context.temp_allocator)
 	}
 	if app.cfg.stats do print_stats(&app.r)

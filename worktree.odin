@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -65,4 +66,30 @@ make_worktree :: proc(dir, branch: string) -> (path: string, err: string) {
 	}
 	if code != 0 do return "", fmt.tprintf("git worktree add failed: %s", msg)
 	return target, ""
+}
+
+// the checked out branch of the repository holding dir, read from .git without running git
+git_branch :: proc(dir: string) -> string {
+	d := dir
+	for d != "" && d != "/" {
+		dot := fmt.tprintf("%s/.git", d)
+		head := ""
+		if os.is_dir(dot) {
+			head = fmt.tprintf("%s/HEAD", dot)
+		} else if data, err := os.read_entire_file(dot, context.temp_allocator); err == nil {
+			// worktrees point at their git dir from a file
+			s := strings.trim_space(string(data))
+			if strings.has_prefix(s, "gitdir: ") do head = fmt.tprintf("%s/HEAD", s[8:])
+		}
+		if head != "" {
+			data, err := os.read_entire_file(head, context.temp_allocator)
+			if err != nil do return ""
+			s := strings.trim_space(string(data))
+			if strings.has_prefix(s, "ref: refs/heads/") do return s[16:]
+			return s[:min(len(s), 8)]
+		}
+		i := strings.last_index_byte(d, '/')
+		d = d[:max(i, 0)]
+	}
+	return ""
 }
