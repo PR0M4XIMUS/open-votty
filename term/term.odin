@@ -156,6 +156,9 @@ Shell_Marks :: struct {
 	exit_code:  int,
 	finished:   u64, // bumped every time a command finishes
 	started:    u64, // bumped every time a command starts
+	input:      Pos, // where the command line began (osc 133;B)
+	has_input:  bool,
+	command:    [dynamic]u8, // the running or last command line
 }
 
 // osc 9;4 progress
@@ -223,6 +226,7 @@ destroy_term :: proc(t: ^Term) {
 	delete(t.cwd)
 	delete(t.clipboard)
 	delete(t.notify)
+	delete(t.shell.command)
 	delete(t.out)
 	parser_free(&t.parser)
 	graphics_free(&t.gfx)

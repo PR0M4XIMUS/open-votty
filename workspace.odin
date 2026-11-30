@@ -36,6 +36,24 @@ Workspace :: struct {
 	has_exit:  bool,
 	finished:  int, // commands finished in this node
 	duration:  time.Duration,
+	history:   [dynamic]Cmd_Record,
+}
+
+Cmd_Record :: struct {
+	command:  string,
+	started:  time.Time,
+	duration: time.Duration,
+	exit:     int,
+}
+
+HISTORY_MAX :: 200
+
+record_command :: proc(ws: ^Workspace, command: string, started: time.Time, duration: time.Duration, exit: int) {
+	if len(ws.history) >= HISTORY_MAX {
+		delete(ws.history[0].command)
+		ordered_remove(&ws.history, 0)
+	}
+	append(&ws.history, Cmd_Record{strings.clone(command), started, duration, exit})
 }
 
 Node_Status :: enum u8 {
@@ -77,6 +95,8 @@ space_index :: proc(app: ^App, ws: ^Workspace) -> int {
 }
 
 free_space :: proc(ws: ^Workspace) {
+	for h in ws.history do delete(h.command)
+	delete(ws.history)
 	delete(ws.tabs)
 	delete(ws.name)
 	delete(ws.note)

@@ -423,6 +423,7 @@ read_end :: proc(vt: ^term.Term) -> int {
 CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   list [--json]                          one line per node: id name status exit program branch cwd note
   status NODE [--json]
+  history NODE [--limit N] [--json]      commands the node ran: start, exit, duration, command line
   new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]
                                          prints the new id; --worktree gives it its own git worktree
   up FILE                                create the nodes and links a team file describes
@@ -550,6 +551,25 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "focus":
 		open_node(app, ws)
 		return done()
+	case "history":
+		limit_s, _ := option(&args, "--limit")
+		limit, lok := strconv.parse_int(limit_s, 10)
+		if !lok do limit = 20
+		h := ws.history[max(len(ws.history) - limit, 0):]
+		if as_json {
+			Entry :: struct {
+				command:     string `json:"command"`,
+				started:     string `json:"started"`,
+				duration_ms: int `json:"duration_ms"`,
+				exit:        int `json:"exit"`,
+			}
+			out := make([]Entry, len(h), context.temp_allocator)
+			for e, i in h do out[i] = {e.command, iso_time(e.started), int(e.duration / time.Millisecond), e.exit}
+			return done(to_json(out))
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for e in h do fmt.sbprintf(&sb, "%s\t%d\t%s\t%s\n", iso_time(e.started), e.exit, short_duration(e.duration), e.command)
+		return done(strings.to_string(sb))
 	case "status":
 		if as_json do return done(to_json(node_info(app, ws)))
 		return done(node_line(app, ws))
@@ -747,4 +767,10 @@ ctl_client :: proc(argv: []string) -> int {
 	}
 	if body != "" do fmt.println(strings.trim_right(body, "\n"))
 	return 0
+}
+
+iso_time :: proc(t: time.Time) -> string {
+	y, mo, d := time.date(t)
+	h, mi, sec := time.clock(t)
+	return fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, int(mo), d, h, mi, sec)
 }

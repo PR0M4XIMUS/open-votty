@@ -22,6 +22,8 @@ Pane :: struct {
 	w, h:   int,
 	exited: bool,
 	hold:   bool, // stays open after its command exits so the result can be read
+	argv:    []string, // the command it was started with, when not a shell
+	spawned: time.Time,
 	sel:    Selection,
 	mouse_btn:  int, // button held for drag reports, -1 none
 	mouse_cell: [2]int,
@@ -33,6 +35,7 @@ Pane :: struct {
 	space:      ^Workspace,
 	out_tick:   time.Tick, // last output, for shells without prompt marks
 	cmd_tick:   time.Tick, // when the running command started
+	cmd_time:   time.Time,
 	seen:       struct {
 		started, finished, notify: u64,
 	},
@@ -144,6 +147,11 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 	p.pty = pty
 	p.mouse_btn = -1
 	p.hold = len(command) > 0
+	p.spawned = time.now()
+	if p.hold {
+		p.argv = make([]string, len(command))
+		for a, i in command do p.argv[i] = strings.clone(a)
+	}
 	return p
 }
 
@@ -153,6 +161,8 @@ pane_close :: proc(app: ^App, p: ^Pane) {
 	term.pty_close(p.pty)
 	term.destroy_term(p.vt)
 	pane_gpu_free(&p.gpu)
+	for a in p.argv do delete(a)
+	delete(p.argv)
 	term.search_free(&p.search)
 	delete(p.query)
 	delete(p.buf)
@@ -241,6 +251,7 @@ pane_exited :: proc(app: ^App, p: ^Pane) {
 		time.sleep(2 * time.Millisecond)
 	}
 	code := term.exit_code(p.pty) if p.pty.reaped else -1
+	if p.hold do record_command(ws, strings.join(p.argv, " ", context.temp_allocator), p.spawned, time.since(p.spawned), code)
 	ws.exit_code = code
 	ws.has_exit = true
 	ws.finished += 1
@@ -267,6 +278,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 	if sh.started != p.seen.started {
 		p.seen.started = sh.started
 		p.cmd_tick = time.tick_now()
+		p.cmd_time = time.now()
 		ws.has_exit = false
 		app.dirty = true
 		emit_event(app, "started", ws)
@@ -277,6 +289,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		ws.has_exit = true
 		ws.finished += 1
 		ws.duration = time.tick_since(p.cmd_tick) if p.cmd_tick != {} else 0
+		record_command(ws, string(sh.command[:]), p.cmd_time, ws.duration, sh.exit_code)
 		app.dirty = true
 		emit_event(app, "finished", ws)
 		run_after_edges(app, ws, sh.exit_code)

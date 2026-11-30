@@ -36,6 +36,7 @@ Overview :: struct {
 	},
 	edit:      [dynamic]u8,
 	close_at:  time.Tick, // first press of a two step close
+	hide_history: bool,
 }
 
 overview_free :: proc(app: ^App) {
@@ -194,8 +195,9 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	draw_edges(app, &labels)
 	for ws in app.spaces do draw_card(app, ws, w, h)
 	draw_edge_labels(app, labels[:])
+	if !ov.hide_history do draw_history(app, w, h)
 	// key help along the bottom
-	help := "enter open · n new · w worktree · r rename · p pipe · a after · u unlink · s send · x close · esc"
+	help := "enter open · n new · w worktree · r rename · p pipe · a after · u unlink · s send · h history · x close · esc"
 	if ov.renaming do help = "type a command  enter link  esc cancel" if ov.link.to != 0 else "type a name  enter save  esc cancel"
 	if ov.link.active do help = "pick the target with the arrows  enter link  esc cancel"
 	bh := f32(f.cell_h + 6)
@@ -356,6 +358,8 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 	switch key {
 	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
 		if sel != nil do open_node(app, sel)
+	case glfw.KEY_H:
+		ov.hide_history = !ov.hide_history
 	case glfw.KEY_TAB:
 		if len(app.spaces) > 0 {
 			i := space_index(app, sel) if sel != nil else -1
@@ -704,3 +708,48 @@ draw_edge_labels :: proc(app: ^App, labels: []Edge_Label) {
 }
 
 card_w :: proc(app: ^App) -> f32 {return CARD_W * ov_scale(app)}
+
+// the selected node's recent commands, newest first, in a panel on the right
+draw_history :: proc(app: ^App, w, h: int) {
+	r := &app.r
+	f := &app.f
+	ws := app.ov.sel
+	if ws == nil || len(ws.history) == 0 do return
+	lh := f32(f.cell_h + 4)
+	pw := min(f32(w) * 0.38, f32(f.cell_w * 60))
+	rows := min(len(ws.history), max(int((f32(h) - lh * 4) / lh), 1))
+	ph := lh * f32(rows + 1) + 12
+	px := f32(w) - pw - 12
+	py: f32 = 12
+	push_rect(r, px, py, pw, ph, pack(0x1a1c22, 0.96))
+	push_rect(r, px, py, pw, 1, pack(0x3a3f4b, 1))
+	flush_rects(r, .Solid)
+	draw_text(r, f, px + 10, py + 6, fmt.tprintf("history · %s", string(ws.name[:])), pack(0xa0a7b4, 1), px + pw - 10)
+	now := time.now()
+	for i in 0 ..< rows {
+		e := ws.history[len(ws.history) - 1 - i]
+		y := py + 6 + lh * f32(i + 1)
+		mark, color := "✓", u32(0x7ec87a)
+		if e.exit != 0 do mark, color = fmt.tprintf("✗%d", e.exit), 0xe06060
+		x := draw_text(r, f, px + 10, y, mark, pack(color, 1))
+		age := short_age(time.diff(e.started, now))
+		meta := fmt.tprintf("%s %s", short_duration(e.duration), age)
+		mx := px + pw - 10 - f32(text_width(f, meta))
+		draw_text(r, f, x + f32(f.cell_w), y, e.command if e.command != "" else "(command)", pack(0xe6e8ee if e.command != "" else 0x6b7280, 1), mx - f32(f.cell_w))
+		draw_text(r, f, mx, y, meta, pack(0x6b7280, 1))
+	}
+	flush_glyphs(r, f)
+}
+
+short_age :: proc(d: time.Duration) -> string {
+	s := int(d / time.Second)
+	switch {
+	case s < 60:
+		return fmt.tprintf("%ds ago", s)
+	case s < 3600:
+		return fmt.tprintf("%dm ago", s / 60)
+	case s < 86400:
+		return fmt.tprintf("%dh ago", s / 3600)
+	}
+	return fmt.tprintf("%dd ago", s / 86400)
+}

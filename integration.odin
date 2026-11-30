@@ -19,7 +19,10 @@ unset VOTTY_ZDOTDIR
 [[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive ]]; then
   __votty_precmd() { local s=$?; print -n "\e]133;D;$s\a\e]133;A\a"; }
-  __votty_preexec() { print -n "\e]133;C\a"; }
+  __votty_preexec() {
+    local c=${1//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//$'\a'/%07}; c=${c//$'\e'/%1B}
+    print -nr -- $'\e]133;C;cmdline_url='"$c"$'\a'
+  }
   autoload -Uz add-zsh-hook
   add-zsh-hook precmd __votty_precmd
   add-zsh-hook preexec __votty_preexec

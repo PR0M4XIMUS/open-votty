@@ -919,7 +919,22 @@ shell_mark :: proc(t: ^Term, s: string) {
 			sh.finished += 1
 		}
 		sh.state = .Prompt
+		// B marks where the command line starts
+		if kind == "B" do sh.input, sh.has_input = {line, t.cur.x}, true
 	case "C":
+		clear(&sh.command)
+		// fish names the command itself, otherwise read it off the input line
+		for f in strings.split_iterator(&rest, ";") {
+			if strings.has_prefix(f, "cmdline_url=") {
+				append_unescaped(&sh.command, f[12:])
+			}
+		}
+		if len(sh.command) == 0 && sh.has_input && sh.input.line < line {
+			_, end := line_bounds(t, sh.input)
+			cmd := selection_text(t, sh.input, end, context.temp_allocator)
+			append(&sh.command, strings.trim_space(cmd))
+		}
+		sh.has_input = false
 		sh.state = .Running
 		sh.out_start = line
 		sh.started += 1
@@ -932,6 +947,20 @@ shell_mark :: proc(t: ^Term, s: string) {
 			sh.finished += 1
 		}
 		sh.state = .Prompt
+	}
+}
+
+@(private)
+append_unescaped :: proc(out: ^[dynamic]u8, s: string) {
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == '%' && i + 2 < len(s) {
+			if v, ok := strconv.parse_u64_of_base(s[i + 1:i + 3], 16); ok {
+				append(out, u8(v))
+				i += 2
+				continue
+			}
+		}
+		append(out, s[i])
 	}
 }
 
