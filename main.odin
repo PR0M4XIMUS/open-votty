@@ -65,6 +65,7 @@ App :: struct {
 	ov:          Overview,
 	edges:       [dynamic]Edge,
 	ctl:         Ctl,
+	ask_seq:     u64,
 	space:       int,
 	drag:        ^Pane, // pane receiving a mouse drag
 	drag_split:  ^Node, // split whose divider is being dragged
@@ -492,6 +493,7 @@ render :: proc(app: ^App) {
 	draw_borders(app)
 	no_clip(&app.r)
 	draw_tab_bar(app)
+	if ws := cur_space(app); ws != nil && ws.ask.serial != 0 do draw_ask_banner(app, ws, int(w))
 	end_frame(&app.r)
 	el := time.tick_since(start)
 	app.r.stats.cpu += el
@@ -499,6 +501,20 @@ render :: proc(app: ^App) {
 	glfw.SwapBuffers(app.win)
 	app.dirty = false
 	app.last_frame = time.tick_now()
+}
+
+draw_ask_banner :: proc(app: ^App, ws: ^Workspace, w: int) {
+	r := &app.r
+	f := &app.f
+	bh := f32(f.cell_h + 8)
+	y := f32(bar_height(app))
+	push_rect(r, 0, y, f32(w), bh, pack(0x2a2215, 0.97))
+	push_rect(r, 0, y + bh - 2, f32(w), 2, pack(0xf0a030, 1))
+	flush_rects(r, .Solid)
+	opts := strings.join(ws.ask.options[:], " / ", context.temp_allocator)
+	text := fmt.tprintf("? %s   %s   answer in the overview: ctrl+shift+space", string(ws.ask.text[:]), opts)
+	draw_text(r, f, f32(PAD * 2), y + 4, text, pack(0xf6d28a, 1), f32(w - PAD))
+	flush_glyphs(r, f)
 }
 
 usage :: proc() {

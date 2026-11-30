@@ -37,6 +37,7 @@ Overview :: struct {
 	edit:      [dynamic]u8,
 	close_at:  time.Tick, // first press of a two step close
 	hide_history: bool,
+	answering:    bool, // typing a free text answer for the selected node
 }
 
 overview_free :: proc(app: ^App) {
@@ -199,6 +200,8 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	// key help along the bottom
 	help := "enter open · n new · w worktree · r rename · p pipe · a after · u unlink · s send · h history · x close · esc"
 	if ov.renaming do help = "type a command  enter link  esc cancel" if ov.link.to != 0 else "type a name  enter save  esc cancel"
+	if ov.answering do help = "type the answer  enter send  esc cancel"
+	if !ov.renaming && ov.sel != nil && ov.sel.ask.serial != 0 do help = "1-9 pick an answer · enter open or type an answer · ctrl+shift+a next waiting · esc"
 	if ov.link.active do help = "pick the target with the arrows  enter link  esc cancel"
 	bh := f32(f.cell_h + 6)
 	push_rect(r, 0, f32(h) - bh, f32(w), bh, pack(0x1c1e24, 0.95))
@@ -241,6 +244,7 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	// texture rows run bottom up
 	append(&r.rects, Rect{x, y + head, cw, thumb, 0, 1, 1, 0, 0xffffffff})
 	flush_rects(r, .Premultiplied, ov.target.tex)
+	if ws.ask.serial != 0 do draw_question(app, ws, x, y + head, cw, thumb)
 	if progress.state != 0 {
 		pc := f32(progress.percent) / 100 if progress.state != 3 else 1
 		color := u32(0x6ab0f3)
@@ -251,7 +255,7 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	}
 
 	label, lcolor := status_label(app, ws)
-	name := string(ov.edit[:]) if selected && ov.renaming else string(ws.name[:])
+	name := string(ov.edit[:]) if selected && ov.renaming && !ov.answering else string(ws.name[:])
 	// the name wins over the status text when the card is narrow
 	if f32(text_width(f, fmt.tprintf("%d  %s  %s", ws.id, name, label)) + 16) > cw {
 		short := [Node_Status]string {
@@ -290,7 +294,7 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	draw_text(r, f, x + 8, fy, foot, pack(0xa0a7b4 if len(ws.note) == 0 else 0xf0c070, 1), tx - 8)
 	draw_text(r, f, tx, fy, tabs, pack(0x6b7280, 1))
 	flush_glyphs(r, f)
-	if selected && ov.renaming {
+	if selected && ov.renaming && !ov.answering {
 		push_rect(r, caret, y + 4, 2, f32(f.cell_h), pack(0xffffff, 1))
 		flush_rects(r, .Solid)
 	}
@@ -307,7 +311,10 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 	if ov.renaming {
 		switch key {
 		case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
-			if ov.link.to != 0 {
+			if ov.answering {
+				if ov.sel != nil && len(ov.edit) > 0 do answer_question(app, ov.sel, string(ov.edit[:]))
+				ov.answering = false
+			} else if ov.link.to != 0 {
 				if len(ov.edit) > 0 do add_edge(app, ov.link.from, ov.link.to, .After, string(ov.edit[:]))
 				ov.link = {}
 			} else if ov.sel != nil && len(ov.edit) > 0 {
@@ -317,6 +324,7 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 			ov.renaming = false
 		case glfw.KEY_ESCAPE:
 			ov.renaming = false
+			ov.answering = false
 			ov.link = {}
 		case glfw.KEY_BACKSPACE:
 			ov.fresh = false
@@ -354,6 +362,21 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 			step_selection(app, Dir(i))
 		}
 		return
+	}
+	if sel != nil && sel.ask.serial != 0 {
+		// a question takes the digit keys, and enter for a typed answer
+		if key >= glfw.KEY_1 && key <= glfw.KEY_9 && int(key - glfw.KEY_1) < len(sel.ask.options) && m == {} {
+			answer_question(app, sel, sel.ask.options[key - glfw.KEY_1])
+			app.skip_char = true
+			return
+		}
+		if (key == glfw.KEY_ENTER || key == glfw.KEY_KP_ENTER) && len(sel.ask.options) == 0 {
+			ov.renaming = true
+			ov.answering = true
+			ov.fresh = false
+			clear(&ov.edit)
+			return
+		}
 	}
 	switch key {
 	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
@@ -752,4 +775,28 @@ short_age :: proc(d: time.Duration) -> string {
 		return fmt.tprintf("%dh ago", s / 3600)
 	}
 	return fmt.tprintf("%dd ago", s / 86400)
+}
+
+// a pending question covers the lower part of the card's picture
+draw_question :: proc(app: ^App, ws: ^Workspace, x, y, w, h: f32) {
+	r := &app.r
+	f := &app.f
+	q := &ws.ask
+	lh := f32(f.cell_h + 2)
+	lines := 1 + len(q.options) + (1 if len(q.options) == 0 else 0)
+	bh := min(lh * f32(lines) + 10, h)
+	by := y + h - bh
+	push_rect(r, x, by, w, bh, pack(0x2a2215, 0.97))
+	push_rect(r, x, by, w, 2, pack(0xf0a030, 1))
+	flush_rects(r, .Solid)
+	ty := by + 5
+	draw_text(r, f, x + 8, ty, fmt.tprintf("? %s", string(q.text[:])), pack(0xf6d28a, 1), x + w - 8)
+	if len(q.options) == 0 {
+		hint := "enter to type an answer" if !(app.ov.answering && app.ov.sel == ws) else fmt.tprintf("> %s", string(app.ov.edit[:]))
+		draw_text(r, f, x + 16, ty + lh, hint, pack(0xc0c6d0, 1), x + w - 8)
+	}
+	for o, i in q.options {
+		draw_text(r, f, x + 16, ty + lh * f32(i + 1), fmt.tprintf("%d  %s", i + 1, o), pack(0xe6e8ee, 1), x + w - 8)
+	}
+	flush_glyphs(r, f)
 }

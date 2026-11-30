@@ -29,6 +29,7 @@ Ctl_Waiter :: struct {
 	node:     int,
 	finished: int, // the node's finish count when the wait began
 	idle:     time.Duration, // resolve once the node has been quiet this long
+	ask:      u64, // question serial this waiter wants the answer to
 	deadline: time.Tick,
 }
 
@@ -284,8 +285,29 @@ ctl_resolve :: proc(app: ^App) {
 	#reverse for w, i in c.waiters {
 		ws := space_of(app, w.node)
 		switch {
+		case client_gone(w.conn):
+			// the asker was interrupted, so its question is withdrawn
+			posix.close(w.conn)
+			if ws != nil && w.ask != 0 && ws.ask.serial == w.ask {
+				question_clear(&ws.ask)
+				ws.attention = false
+				app.dirty = true
+			}
 		case ws == nil:
 			reply(w.conn, false, "node closed")
+		case w.ask != 0:
+			if ws.ask.serial != w.ask {
+				reply(w.conn, false, "question replaced")
+			} else if ws.ask.done {
+				reply(w.conn, true, string(ws.ask.answer[:]))
+				question_clear(&ws.ask)
+			} else if w.deadline != {} && time.tick_diff(w.deadline, time.tick_now()) > 0 {
+				reply(w.conn, false, "timeout")
+				question_clear(&ws.ask)
+				ws.attention = false
+			} else {
+				continue
+			}
 		case w.idle > 0 && time.tick_since(last_output(ws)) >= w.idle:
 			reply(w.conn, true, "idle")
 		case w.idle == 0 && ws.finished > w.finished:
@@ -297,6 +319,14 @@ ctl_resolve :: proc(app: ^App) {
 		}
 		unordered_remove(&c.waiters, i)
 	}
+}
+
+// true when the other end hung up while we were holding its connection
+@(private = "file")
+client_gone :: proc(conn: posix.FD) -> bool {
+	pfd := [1]posix.pollfd{{fd = conn, events = {.IN}}}
+	if posix.poll(raw_data(pfd[:]), 1, 0) <= 0 do return false
+	return .HUP in pfd[0].revents || .ERR in pfd[0].revents || .IN in pfd[0].revents
 }
 
 // the soonest moment a wait can resolve on its own, so the main loop wakes for it
@@ -375,6 +405,7 @@ Node_Info :: struct {
 	program:     string `json:"program"`,
 	note:        string `json:"note"`,
 	attention:   bool `json:"attention"`,
+	question:    string `json:"question,omitempty"`,
 	idle_ms:     int `json:"idle_ms"`,
 	tabs:        int `json:"tabs"`,
 	current:     bool `json:"current"`,
@@ -389,6 +420,7 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 	n.duration_ms = int(ws.duration / time.Millisecond)
 	n.note = string(ws.note[:])
 	n.attention = ws.attention
+	if ws.ask.serial != 0 do n.question = string(ws.ask.text[:])
 	n.tabs = len(ws.tabs)
 	n.current = ws == cur_space(app)
 	if last := last_output(ws); last != {} do n.idle_ms = int(time.tick_since(last) / time.Millisecond)
@@ -438,6 +470,9 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          until the next command finishes, or the node is quiet
   link FROM TO pipe|after [CMD] | unlink FROM [TO]
   notify NODE TEXT                       flag a node as needing attention
+  ask NODE QUESTION [--options A,B,C] [--timeout S]
+                                         block until the user answers; prints the answer
+  answer NODE TEXT|N                     answer a pending question (N picks an option)
   events                                 stream node events as json lines
   init [FILE]                            describe votty to agents at the end of AGENTS.md`
 
@@ -573,6 +608,41 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "status":
 		if as_json do return done(to_json(node_info(app, ws)))
 		return done(node_line(app, ws))
+	case "ask":
+		opts_s, has_opts := option(&args, "--options")
+		timeout_s, has_timeout := option(&args, "--timeout")
+		rest = args[1:]
+		if len(rest) < 1 do return fail("usage: ask NODE QUESTION [--options A,B] [--timeout S]")
+		if ws.ask.serial != 0 do return fail("node %s is already asking", string(ws.name[:]))
+		app.ask_seq += 1
+		q := &ws.ask
+		q.serial = app.ask_seq
+		q.done = false
+		append(&q.text, strings.join(rest, " ", context.temp_allocator))
+		if has_opts {
+			for part in strings.split_iterator(&opts_s, ",") {
+				o := strings.trim_space(part)
+				if o != "" && len(q.options) < 9 do append(&q.options, strings.clone(o))
+			}
+		}
+		w := Ctl_Waiter{node = ws.id, ask = q.serial}
+		if has_timeout {
+			secs, sok := strconv.parse_f64(timeout_s)
+			if !sok || secs <= 0 do return fail("bad --timeout")
+			w.deadline = time.tick_add(time.tick_now(), time.Duration(secs * f64(time.Second)))
+		}
+		ws.attention = true
+		set_note(ws, string(q.text[:]))
+		emit_event(app, "ask", ws, string(q.text[:]))
+		if !app.focused do glfw.RequestWindowAttention(app.win)
+		return {ok = true, wait = w}
+	case "answer":
+		if len(rest) < 1 do return fail("usage: answer NODE TEXT|NUMBER")
+		if ws.ask.serial == 0 do return fail("node %s is not asking anything", string(ws.name[:]))
+		text := strings.join(rest, " ", context.temp_allocator)
+		if n, nok := strconv.parse_int(text, 10); nok && n >= 1 && n <= len(ws.ask.options) do text = ws.ask.options[n - 1]
+		answer_question(app, ws, text)
+		return done()
 	case "notify":
 		text := strings.join(rest, " ", context.temp_allocator)
 		set_note(ws, text)

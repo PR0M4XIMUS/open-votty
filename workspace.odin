@@ -37,6 +37,37 @@ Workspace :: struct {
 	finished:  int, // commands finished in this node
 	duration:  time.Duration,
 	history:   [dynamic]Cmd_Record,
+	ask:       Question,
+}
+
+// a question an agent is blocked on; serial ties the answer to its waiter
+Question :: struct {
+	serial:  u64,
+	text:    [dynamic]u8,
+	options: [dynamic]string,
+	answer:  [dynamic]u8,
+	done:    bool,
+}
+
+question_clear :: proc(q: ^Question) {
+	for o in q.options do delete(o)
+	clear(&q.options)
+	clear(&q.text)
+	q.serial = 0
+}
+
+// gives the pending question its answer; the waiting ctl client gets it on the next pass
+answer_question :: proc(app: ^App, ws: ^Workspace, text: string) -> bool {
+	q := &ws.ask
+	if q.serial == 0 do return false
+	clear(&q.answer)
+	append(&q.answer, text)
+	q.done = true
+	ws.attention = false
+	set_note(ws, fmt.tprintf("answered: %s", text))
+	emit_event(app, "answered", ws, text)
+	app.dirty = true
+	return true
 }
 
 Cmd_Record :: struct {
@@ -95,6 +126,10 @@ space_index :: proc(app: ^App, ws: ^Workspace) -> int {
 }
 
 free_space :: proc(ws: ^Workspace) {
+	question_clear(&ws.ask)
+	delete(ws.ask.options)
+	delete(ws.ask.text)
+	delete(ws.ask.answer)
 	for h in ws.history do delete(h.command)
 	delete(ws.history)
 	delete(ws.tabs)
