@@ -66,6 +66,7 @@ App :: struct {
 	edges:       [dynamic]Edge,
 	ctl:         Ctl,
 	ask_seq:     u64,
+	watch_at:    time.Tick,
 	space:       int,
 	drag:        ^Pane, // pane receiving a mouse drag
 	drag_split:  ^Node, // split whose divider is being dragged
@@ -291,6 +292,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		ws.finished += 1
 		ws.duration = time.tick_since(p.cmd_tick) if p.cmd_tick != {} else 0
 		record_command(ws, string(sh.command[:]), p.cmd_time, ws.duration, sh.exit_code)
+		watch_repeat(app, ws)
 		app.dirty = true
 		emit_event(app, "finished", ws)
 		run_after_edges(app, ws, sh.exit_code)
@@ -708,6 +710,10 @@ main :: proc() {
 			release_textures(&app.r, &p.vt.gfx)
 		}
 		ctl_process(app)
+		if time.tick_since(app.watch_at) >= time.Second {
+			app.watch_at = time.tick_now()
+			watch_tick(app)
+		}
 		if len(app.spaces) == 0 do break
 		if app.dirty && !syncing(app) && time.tick_since(app.last_frame) >= app.frame_time do render(app)
 		free_all(context.temp_allocator)

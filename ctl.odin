@@ -470,6 +470,9 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          until the next command finishes, or the node is quiet
   link FROM TO pipe|after [CMD] | unlink FROM [TO]
   notify NODE TEXT                       flag a node as needing attention
+  watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--off]
+                                         flag the node as stuck when busy but silent, a command
+                                         runs too long, or the same command keeps failing
   ask NODE QUESTION [--options A,B,C] [--timeout S]
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
@@ -636,6 +639,27 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		emit_event(app, "ask", ws, string(q.text[:]))
 		if !app.focused do glfw.RequestWindowAttention(app.win)
 		return {ok = true, wait = w}
+	case "watch":
+		w := &ws.watch
+		if flag(&args, "--off") {
+			w^ = {}
+			return done()
+		}
+		for name in ([]string{"--quiet", "--max"}) {
+			v, has := option(&args, name)
+			if !has do continue
+			d, dok := parse_duration(v)
+			if !dok do return fail("bad %s %q (use 30s, 10m, 1h)", name, v)
+			if name == "--quiet" do w.quiet = d
+			if name == "--max" do w.max = d
+		}
+		if v, has := option(&args, "--repeat"); has {
+			n, nok := strconv.parse_int(v, 10)
+			if !nok || n < 0 do return fail("bad --repeat")
+			w.repeat = n
+		}
+		w.quiet_fired = false
+		return done(fmt.tprintf("quiet %s, max %s, repeat %d", short_duration(w.quiet) if w.quiet > 0 else "off", short_duration(w.max) if w.max > 0 else "off", w.repeat))
 	case "answer":
 		if len(rest) < 1 do return fail("usage: answer NODE TEXT|NUMBER")
 		if ws.ask.serial == 0 do return fail("node %s is not asking anything", string(ws.name[:]))

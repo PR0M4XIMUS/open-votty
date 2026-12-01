@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "term"
@@ -38,6 +40,80 @@ Workspace :: struct {
 	duration:  time.Duration,
 	history:   [dynamic]Cmd_Record,
 	ask:       Question,
+	watch:     Watch,
+}
+
+// limits that flag a node as stuck; zero means off
+Watch :: struct {
+	quiet:        time.Duration, // busy but silent this long
+	max:          time.Duration, // one command running this long
+	repeat:       int, // the same command failing this many times in a row
+	quiet_fired:  bool,
+	max_fired:    u64, // command start count the max alarm fired for
+}
+
+parse_duration :: proc(s: string) -> (time.Duration, bool) {
+	if s == "" do return 0, false
+	unit := time.Second
+	num := s
+	switch s[len(s) - 1] {
+	case 's':
+		num = s[:len(s) - 1]
+	case 'm':
+		unit, num = time.Minute, s[:len(s) - 1]
+	case 'h':
+		unit, num = time.Hour, s[:len(s) - 1]
+	}
+	v, ok := strconv.parse_f64(num)
+	if !ok || v < 0 do return 0, false
+	return time.Duration(v * f64(unit)), true
+}
+
+@(private = "file")
+stuck :: proc(app: ^App, ws: ^Workspace, why: string) {
+	ws.attention = true
+	set_note(ws, why)
+	emit_event(app, "stuck", ws, why)
+	if !app.focused do glfw.RequestWindowAttention(app.win)
+	app.dirty = true
+}
+
+// checks every node's watch limits
+watch_tick :: proc(app: ^App) {
+	for ws in app.spaces {
+		w := &ws.watch
+		if w.quiet == 0 && w.max == 0 do continue
+		t := ws.tabs[ws.cur]
+		if t == nil || t.focus == nil do continue
+		p := t.focus.pane
+		sh := &p.vt.shell
+		// busy: a command is running, or a program other than the shell holds the terminal
+		running := sh.state == .Running
+		prog := term.pty_foreground(p.pty, context.temp_allocator)
+		busy := !p.exited && (running || (prog != "" && prog != filepath.base(app.shell)))
+		if w.quiet > 0 {
+			silent := time.tick_since(last_output(ws))
+			if busy && silent >= w.quiet && !w.quiet_fired {
+				w.quiet_fired = true
+				stuck(app, ws, fmt.tprintf("no output for %s", short_duration(silent)))
+			}
+			if silent < w.quiet do w.quiet_fired = false
+		}
+		if w.max > 0 && running && p.cmd_tick != {} && time.tick_since(p.cmd_tick) >= w.max && w.max_fired != sh.started {
+			w.max_fired = sh.started
+			stuck(app, ws, fmt.tprintf("command running for %s", short_duration(time.tick_since(p.cmd_tick))))
+		}
+	}
+}
+
+// after a failure: has the same command failed repeat times in a row?
+watch_repeat :: proc(app: ^App, ws: ^Workspace) {
+	n := ws.watch.repeat
+	if n < 2 || len(ws.history) < n do return
+	last := ws.history[len(ws.history) - 1]
+	if last.exit == 0 do return
+	for e in ws.history[len(ws.history) - n:] do if e.exit == 0 || e.command != last.command do return
+	stuck(app, ws, fmt.tprintf("%q failed %d times in a row", last.command, n))
 }
 
 // a question an agent is blocked on; serial ties the answer to its waiter

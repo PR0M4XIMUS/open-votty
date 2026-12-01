@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 
 // builds the nodes and links a team file describes; existing nodes of the same name are reused
@@ -11,6 +12,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 		worktree: bool,
 		branch:   string,
 		cmd:      []string,
+		watch:    Watch,
 	}
 	nodes := make([dynamic]Planned, context.temp_allocator)
 	links := make([dynamic][]string, context.temp_allocator)
@@ -37,6 +39,15 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 					p.cwd = w[4:]
 					if !strings.has_prefix(p.cwd, "/") && !strings.has_prefix(p.cwd, "~") do p.cwd = fmt.tprintf("%s/%s", base_dir, p.cwd)
 					if strings.has_prefix(p.cwd, "~") do p.cwd = fmt.tprintf("%s%s", os_home(), p.cwd[1:])
+				case strings.has_prefix(w, "watch="), strings.has_prefix(w, "max="):
+					eq := strings.index_byte(w, '=')
+					d, ok := parse_duration(w[eq + 1:])
+					if !ok do return fail_line(n, fmt.tprintf("bad duration %q", w))
+					if w[0] == 'w' {p.watch.quiet = d} else {p.watch.max = d}
+				case strings.has_prefix(w, "repeat="):
+					v, ok := strconv.parse_int(w[7:], 10)
+					if !ok do return fail_line(n, fmt.tprintf("bad repeat %q", w))
+					p.watch.repeat = v
 				case w == "worktree":
 					p.worktree = true
 				case strings.has_prefix(w, "worktree="):
@@ -71,6 +82,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 			placed += 1
 			ws = made
 		}
+		if p.watch != {} do ws.watch = p.watch
 		fmt.sbprintf(&sb, "%s\t%d\n", p.name, ws.id)
 	}
 	for l in links {
