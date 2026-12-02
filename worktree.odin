@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 
@@ -92,4 +93,58 @@ git_branch :: proc(dir: string) -> string {
 		d = d[:max(i, 0)]
 	}
 	return ""
+}
+
+Diff_Stat :: struct {
+	files:      int `json:"files"`,
+	insertions: int `json:"insertions"`,
+	deletions:  int `json:"deletions"`,
+	untracked:  int `json:"untracked"`,
+}
+
+// the branch a node's work is compared against: origin's default, else main or master
+default_base :: proc(dir: string) -> string {
+	if out, code := run_capture({"git", "-C", dir, "rev-parse", "--abbrev-ref", "origin/HEAD"}); code == 0 && out != "" do return out
+	for b in ([]string{"main", "master"}) {
+		if _, code := run_capture({"git", "-C", dir, "rev-parse", "--verify", "--quiet", b}); code == 0 do return b
+	}
+	return "HEAD"
+}
+
+// where the branch left base, so a diff shows only this node's work
+merge_base :: proc(dir, base: string) -> string {
+	out, code := run_capture({"git", "-C", dir, "merge-base", base, "HEAD"})
+	return out if code == 0 && out != "" else "HEAD"
+}
+
+// changes since the merge base, committed or not, plus untracked files
+diff_stat :: proc(dir: string) -> (st: Diff_Stat, ok: bool) {
+	if git_branch(dir) == "" do return
+	base := merge_base(dir, default_base(dir))
+	out, code := run_capture({"git", "-C", dir, "diff", "--shortstat", base})
+	if code != 0 do return
+	// "3 files changed, 120 insertions(+), 8 deletions(-)"
+	for part in strings.split(out, ",", context.temp_allocator) {
+		f := strings.fields(part, context.temp_allocator)
+		if len(f) < 2 do continue
+		n, _ := strconv.parse_int(f[0], 10)
+		switch {
+		case strings.has_prefix(f[1], "file"):
+			st.files = n
+		case strings.has_prefix(f[1], "insertion"):
+			st.insertions = n
+		case strings.has_prefix(f[1], "deletion"):
+			st.deletions = n
+		}
+	}
+	untracked, ucode := run_capture({"git", "-C", dir, "ls-files", "--others", "--exclude-standard"})
+	if ucode == 0 && untracked != "" do st.untracked = strings.count(untracked, "\n") + 1
+	return st, true
+}
+
+diff_label :: proc(st: Diff_Stat) -> string {
+	if st == {} do return ""
+	s := fmt.tprintf("%df +%d −%d", st.files, st.insertions, st.deletions)
+	if st.untracked > 0 do s = fmt.tprintf("%s ?%d", s, st.untracked)
+	return s
 }

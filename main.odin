@@ -714,6 +714,7 @@ main :: proc() {
 			app.watch_at = time.tick_now()
 			watch_tick(app)
 		}
+		if app.ov.open || len(app.ctl.subs) > 0 do refresh_diffs(app)
 		if len(app.spaces) == 0 do break
 		if app.dirty && !syncing(app) && time.tick_since(app.last_frame) >= app.frame_time do render(app)
 		free_all(context.temp_allocator)

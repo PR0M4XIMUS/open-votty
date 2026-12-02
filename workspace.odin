@@ -41,6 +41,9 @@ Workspace :: struct {
 	history:   [dynamic]Cmd_Record,
 	ask:       Question,
 	watch:     Watch,
+	diff:      Diff_Stat,
+	diff_ok:   bool,
+	diff_at:   time.Tick,
 }
 
 // limits that flag a node as stuck; zero means off
@@ -641,4 +644,35 @@ drag_divider :: proc(app: ^App, n: ^Node, x, y: int) {
 	if r == n.ratio do return
 	n.ratio = r
 	layout(app)
+}
+
+// refreshes one stale change summary per call, so git never runs for every node in one frame
+refresh_diffs :: proc(app: ^App) {
+	oldest: ^Workspace
+	for ws in app.spaces {
+		if time.tick_since(ws.diff_at) < 3 * time.Second do continue
+		if oldest == nil || time.tick_diff(ws.diff_at, oldest.diff_at) < 0 do oldest = ws
+	}
+	if oldest == nil do return
+	oldest.diff_at = time.tick_now()
+	t := oldest.tabs[oldest.cur]
+	if t == nil || t.focus == nil || t.focus.pane.exited do return
+	st, ok := diff_stat(term.pty_cwd(t.focus.pane.pty, context.temp_allocator))
+	if ok != oldest.diff_ok || st != oldest.diff do app.dirty = true
+	oldest.diff, oldest.diff_ok = st, ok
+}
+
+// opens a node next to ws that pages through its changes against base
+open_review :: proc(app: ^App, ws: ^Workspace, base: string) -> (^Workspace, string) {
+	t := ws.tabs[ws.cur]
+	if t == nil || t.focus == nil do return nil, "node has no pane"
+	dir := term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
+	if git_branch(dir) == "" do return nil, "not in a git repository"
+	b := base if base != "" else default_base(dir)
+	from := merge_base(dir, b)
+	cmd := []string{"git", "-C", dir, "-c", "color.ui=always", "diff", from}
+	rv := new_workspace(app, dir, cmd, fmt.tprintf("review %s", string(ws.name[:])), false)
+	if rv == nil do return nil, "cannot open the review node"
+	rv.pos = ws.pos + {0, 380}
+	return rv, ""
 }

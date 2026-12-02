@@ -198,7 +198,7 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	draw_edge_labels(app, labels[:])
 	if !ov.hide_history do draw_history(app, w, h)
 	// key help along the bottom
-	help := "enter open · n new · w worktree · r rename · p pipe · a after · u unlink · s send · h history · x close · esc"
+	help := "enter open · n new · w worktree · v review · r rename · p pipe · a after · u unlink · s send · h history · x close · esc"
 	if ov.renaming do help = "type a command  enter link  esc cancel" if ov.link.to != 0 else "type a name  enter save  esc cancel"
 	if ov.answering do help = "type the answer  enter send  esc cancel"
 	if !ov.renaming && ov.sel != nil && ov.sel.ask.serial != 0 do help = "1-9 pick an answer · enter open or type an answer · ctrl+shift+a next waiting · esc"
@@ -286,6 +286,7 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
 		prog := term.pty_foreground(t.focus.pane.pty, context.temp_allocator)
 		if prog != "" && prog != filepath.base(app.shell) do tabs = fmt.tprintf("%s · %s", prog, tabs)
+		if d := diff_label(ws.diff); ws.diff_ok && d != "" do tabs = fmt.tprintf("%s · %s", d, tabs)
 		if len(ws.note) == 0 {
 			if br := git_branch(term.pty_cwd(t.focus.pane.pty, context.temp_allocator)); br != "" do foot = fmt.tprintf("%s  ⎇ %s", foot, br)
 		}
@@ -381,6 +382,13 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 	switch key {
 	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
 		if sel != nil do open_node(app, sel)
+	case glfw.KEY_V:
+		if sel == nil do return
+		if rv, err := open_review(app, sel, ""); rv != nil {
+			ov.sel = rv
+		} else {
+			set_note(sel, err)
+		}
 	case glfw.KEY_H:
 		ov.hide_history = !ov.hide_history
 	case glfw.KEY_TAB:

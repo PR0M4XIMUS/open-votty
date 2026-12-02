@@ -406,6 +406,7 @@ Node_Info :: struct {
 	note:        string `json:"note"`,
 	attention:   bool `json:"attention"`,
 	question:    string `json:"question,omitempty"`,
+	changes:     Maybe(Diff_Stat) `json:"changes"`,
 	idle_ms:     int `json:"idle_ms"`,
 	tabs:        int `json:"tabs"`,
 	current:     bool `json:"current"`,
@@ -430,6 +431,8 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 		n.branch = git_branch(n.cwd)
 		n.program = term.pty_foreground(p.pty, context.temp_allocator)
 		n.cursor = read_end(p.vt)
+		// fresh numbers for the asker, not the overview's cached ones
+		if st, ok := diff_stat(n.cwd); ok do n.changes = st
 	}
 	return
 }
@@ -470,6 +473,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          until the next command finishes, or the node is quiet
   link FROM TO pipe|after [CMD] | unlink FROM [TO]
   notify NODE TEXT                       flag a node as needing attention
+  review NODE [--base BRANCH]            open a node paging the node's changes since it left BRANCH
   watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--off]
                                          flag the node as stuck when busy but silent, a command
                                          runs too long, or the same command keeps failing
@@ -639,6 +643,11 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		emit_event(app, "ask", ws, string(q.text[:]))
 		if !app.focused do glfw.RequestWindowAttention(app.win)
 		return {ok = true, wait = w}
+	case "review":
+		base, _ := option(&args, "--base")
+		rv, err := open_review(app, ws, base)
+		if rv == nil do return fail("%s", err)
+		return done(fmt.tprintf("%d", rv.id))
 	case "watch":
 		w := &ws.watch
 		if flag(&args, "--off") {
