@@ -473,6 +473,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          until the next command finishes, or the node is quiet
   link FROM TO pipe|after [CMD] | unlink FROM [TO]
   notify NODE TEXT                       flag a node as needing attention
+  snapshot NODE FILE.png                 save a picture of the node, for agents that read images
   review NODE [--base BRANCH]            open a node paging the node's changes since it left BRANCH
   watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--off]
                                          flag the node as stuck when busy but silent, a command
@@ -643,6 +644,12 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		emit_event(app, "ask", ws, string(q.text[:]))
 		if !app.focused do glfw.RequestWindowAttention(app.win)
 		return {ok = true, wait = w}
+	case "snapshot":
+		if len(rest) < 1 do return fail("usage: snapshot NODE FILE.png")
+		path := rest[0]
+		if !strings.has_suffix(path, ".png") do return fail("the file must end in .png")
+		if err := snapshot_node(app, ws, path); err != "" do return fail("%s", err)
+		return done(path)
 	case "review":
 		base, _ := option(&args, "--base")
 		rv, err := open_review(app, ws, base)
@@ -775,6 +782,14 @@ open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: str
 ctl_client :: proc(argv: []string) -> int {
 	args := argv
 	if len(args) > 0 && args[0] == "init" do return agents_init(args[1:])
+	if len(args) > 2 && args[0] == "snapshot" && !strings.has_prefix(args[2], "/") {
+		// the file is relative to the caller, not to votty
+		// the file does not exist yet, so join instead of resolving it
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		fixed := make([]string, 3, context.temp_allocator)
+		fixed[0], fixed[1], fixed[2] = args[0], args[1], fmt.tprintf("%s/%s", cwd, args[2])
+		args = fixed
+	}
 	if len(args) > 0 && args[0] == "up" {
 		// the file is read here so relative paths resolve against it
 		if len(args) < 2 {
@@ -787,7 +802,9 @@ ctl_client :: proc(argv: []string) -> int {
 			return 1
 		}
 		abs, _ := filepath.abs(args[1], context.temp_allocator)
-		args = {"up", string(data), filepath.dir(abs)}
+		fixed := make([]string, 3, context.temp_allocator)
+		fixed[0], fixed[1], fixed[2] = "up", string(data), filepath.dir(abs)
+		args = fixed
 	}
 	path := os.get_env("VOTTY_SOCKET", context.temp_allocator)
 	if path == "" {

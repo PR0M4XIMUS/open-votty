@@ -488,14 +488,19 @@ sync_pane :: proc(r: ^Renderer, g: ^Pane_Gpu, f: ^Fonts, t: ^term.Term, retry :=
 	}
 }
 
-begin_frame :: proc(r: ^Renderer, w, h: int, bg: u32) {
-	r.fb_w, r.fb_h = w, h
-	// the gpu must be done with last frame before mapped rows are rewritten
+// the gpu must be done with the last frame before mapped rows are rewritten
+wait_gpu :: proc(r: ^Renderer) {
 	if r.fence != nil {
 		gl.ClientWaitSync(r.fence, gl.SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000)
 		gl.DeleteSync(r.fence)
 		r.fence = nil
 	}
+}
+
+begin_frame :: proc(r: ^Renderer, w, h: int, bg: u32) {
+	r.fb_w, r.fb_h = w, h
+	// the gpu must be done with last frame before mapped rows are rewritten
+	wait_gpu(r)
 	gl.Viewport(0, 0, i32(w), i32(h))
 	gl.Disable(gl.SCISSOR_TEST)
 	a := r.opacity

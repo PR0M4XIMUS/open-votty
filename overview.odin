@@ -4,9 +4,12 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "term"
+import gl "vendor:OpenGL"
+import stbiw "vendor:stb/image"
 import "vendor:glfw"
 
 CARD_W :: 360
@@ -807,4 +810,36 @@ draw_question :: proc(app: ^App, ws: ^Workspace, x, y, w, h: f32) {
 		draw_text(r, f, x + 16, ty + lh * f32(i + 1), fmt.tprintf("%d  %s", i + 1, o), pack(0xe6e8ee, 1), x + w - 8)
 	}
 	flush_glyphs(r, f)
+}
+
+// renders a node's current tab offscreen and writes it to a png
+snapshot_node :: proc(app: ^App, ws: ^Workspace, path: string) -> string {
+	t := ws.tabs[ws.cur]
+	if t == nil || t.root == nil do return "node has no pane"
+	fw, fh := glfw.GetFramebufferSize(app.win)
+	w, h := int(fw), int(fh)
+	r := &app.r
+	wait_gpu(r)
+	tx, ty, tw, th := tab_area(app)
+	layout_node(app, t.root, tx, ty, tw, th)
+	bg := t.focus.pane.vt.bg if t.focus != nil else app.cfg.bg
+	target_begin(r, &app.ov.target, w, h, bg)
+	r.opacity = 1
+	for n in tab_panes(t) do draw_pane(app, n.pane, false)
+	r.opacity = app.cfg.opacity
+	pixels := make([]u8, w * h * 4, context.temp_allocator)
+	gl.PixelStorei(gl.PACK_ALIGNMENT, 1)
+	gl.ReadPixels(0, 0, i32(w), i32(h), gl.RGBA, gl.UNSIGNED_BYTE, raw_data(pixels))
+	target_end(r, &app.ov.target, w, h)
+	r.fence = gl.FenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+	if cur := cur_space(app); cur != nil do layout(app)
+	app.dirty = true
+	// gl rows run bottom up, png rows top down
+	stride := w * 4
+	flipped := make([]u8, len(pixels), context.temp_allocator)
+	for y in 0 ..< h do copy(flipped[y * stride:(y + 1) * stride], pixels[(h - 1 - y) * stride:(h - y) * stride])
+	for i := 3; i < len(flipped); i += 4 do flipped[i] = 255
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	if stbiw.write_png(cpath, i32(w), i32(h), 4, raw_data(flipped), i32(stride)) == 0 do return fmt.tprintf("cannot write %s", path)
+	return ""
 }
