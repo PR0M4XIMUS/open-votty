@@ -13,6 +13,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 		branch:   string,
 		cmd:      []string,
 		watch:    Watch,
+		tags:     []string,
 	}
 	nodes := make([dynamic]Planned, context.temp_allocator)
 	links := make([dynamic][]string, context.temp_allocator)
@@ -44,6 +45,8 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 					d, ok := parse_duration(w[eq + 1:])
 					if !ok do return fail_line(n, fmt.tprintf("bad duration %q", w))
 					if w[0] == 'w' {p.watch.quiet = d} else {p.watch.max = d}
+				case strings.has_prefix(w, "tag="):
+					p.tags = strings.split(w[4:], ",", context.temp_allocator)
 				case strings.has_prefix(w, "repeat="):
 					v, ok := strconv.parse_int(w[7:], 10)
 					if !ok do return fail_line(n, fmt.tprintf("bad repeat %q", w))
@@ -83,6 +86,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 			ws = made
 		}
 		if p.watch != {} do ws.watch = p.watch
+		for t in p.tags do add_tag(ws, t)
 		fmt.sbprintf(&sb, "%s\t%d\n", p.name, ws.id)
 	}
 	for l in links {

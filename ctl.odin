@@ -272,6 +272,25 @@ emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	}
 }
 
+emit_board :: proc(app: ^App, key, text: string) {
+	c := &app.ctl
+	if len(c.subs) == 0 do return
+	Event :: struct {
+		event: string `json:"event"`,
+		key:   string `json:"key"`,
+		text:  string `json:"text"`,
+	}
+	data, err := json.marshal(Event{"board", key, text}, allocator = context.temp_allocator)
+	if err != nil do return
+	line := fmt.tprintf("%s\n", string(data))
+	#reverse for fd, i in c.subs {
+		if !send_all(fd, line) {
+			posix.close(fd)
+			unordered_remove(&c.subs, i)
+		}
+	}
+}
+
 // newest output time across a node's panes
 last_output :: proc(ws: ^Workspace) -> time.Tick {
 	last: time.Tick
@@ -406,6 +425,7 @@ Node_Info :: struct {
 	note:        string `json:"note"`,
 	attention:   bool `json:"attention"`,
 	question:    string `json:"question,omitempty"`,
+	tags:        []string `json:"tags"`,
 	changes:     Maybe(Diff_Stat) `json:"changes"`,
 	idle_ms:     int `json:"idle_ms"`,
 	tabs:        int `json:"tabs"`,
@@ -422,6 +442,7 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 	n.note = string(ws.note[:])
 	n.attention = ws.attention
 	if ws.ask.serial != 0 do n.question = string(ws.ask.text[:])
+	n.tags = ws.tags[:]
 	n.tabs = len(ws.tabs)
 	n.current = ws == cur_space(app)
 	if last := last_output(ws); last != {} do n.idle_ms = int(time.tick_since(last) / time.Millisecond)
@@ -456,7 +477,7 @@ read_end :: proc(vt: ^term.Term) -> int {
 }
 
 CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
-  list [--json]                          one line per node: id name status exit program branch cwd note
+  list [--tag T] [--json]                one line per node: id name status exit program branch cwd note
   status NODE [--json]
   history NODE [--limit N] [--json]      commands the node ran: start, exit, duration, command line
   new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]
@@ -474,6 +495,10 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   link FROM TO pipe|after [CMD] | unlink FROM [TO]
   notify NODE TEXT                       flag a node as needing attention
   snapshot NODE FILE.png                 save a picture of the node, for agents that read images
+  tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
+                                         and notify, and list --tag TAG filters
+  board set KEY TEXT | get KEY | rm KEY | list [--json]
+                                         a shared board every node and the overview can see
   review NODE [--base BRANCH]            open a node paging the node's changes since it left BRANCH
   watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--off]
                                          flag the node as stuck when busy but silent, a command
@@ -511,19 +536,58 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "help":
 		return done(CTL_HELP)
 	case "list":
+		tag, has_tag_filter := option(&args, "--tag")
+		nodes := make([dynamic]^Workspace, context.temp_allocator)
+		for ws in app.spaces do if !has_tag_filter || has_tag(ws, tag) do append(&nodes, ws)
 		if as_json {
-			infos := make([]Node_Info, len(app.spaces), context.temp_allocator)
-			for ws, i in app.spaces do infos[i] = node_info(app, ws)
+			infos := make([]Node_Info, len(nodes), context.temp_allocator)
+			for ws, i in nodes do infos[i] = node_info(app, ws)
 			return done(to_json(infos))
 		}
 		sb := strings.builder_make(context.temp_allocator)
-		for ws in app.spaces do fmt.sbprintf(&sb, "%s\n", node_line(app, ws))
+		for ws in nodes do fmt.sbprintf(&sb, "%s\n", node_line(app, ws))
 		return done(strings.to_string(sb))
 	case "overview":
 		overview_toggle(app)
 		return done()
 	case "events":
 		return {ok = true, subscribe = true}
+	case "board":
+		if len(args) < 1 do return fail("usage: board set|get|rm KEY [TEXT] | board list")
+		from, _ := option(&args, "--from")
+		by, _ := strconv.parse_int(from, 10)
+		switch args[0] {
+		case "set":
+			if len(args) < 3 do return fail("usage: board set KEY TEXT")
+			text := strings.join(args[2:], " ", context.temp_allocator)
+			board_set(app, args[1], text, by)
+			emit_board(app, args[1], text)
+			return done()
+		case "get":
+			if len(args) < 2 do return fail("usage: board get KEY")
+			for e in app.board do if e.key == args[1] do return done(e.text)
+			return fail("no board entry %q", args[1])
+		case "rm":
+			if len(args) < 2 || !board_remove(app, args[1]) do return fail("no board entry")
+			emit_board(app, args[1], "")
+			return done()
+		case "list":
+			if as_json {
+				Entry :: struct {
+					key:  string `json:"key"`,
+					text: string `json:"text"`,
+					by:   int `json:"by"`,
+					at:   string `json:"at"`,
+				}
+				out := make([]Entry, len(app.board), context.temp_allocator)
+				for e, i in app.board do out[i] = {e.key, e.text, e.by, iso_time(e.at)}
+				return done(to_json(out))
+			}
+			sb := strings.builder_make(context.temp_allocator)
+			for e in app.board do fmt.sbprintf(&sb, "%s\t%s\n", e.key, e.text)
+			return done(strings.to_string(sb))
+		}
+		return fail("usage: board set|get|rm KEY [TEXT] | board list")
 	case "up":
 		if len(args) < 2 do return fail("usage: up FILE")
 		return team_up(app, args[0], args[1])
@@ -574,6 +638,27 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			remove_edges(app, a.id, from_only = true)
 		}
 		return done()
+	}
+	// @tag fans send, paste and notify out to every node with the tag
+	if len(args) > 0 && strings.has_prefix(args[0], "@") {
+		tag := args[0][1:]
+		switch raw[0] {
+		case "send", "paste", "notify":
+			if flag(&args, "--wait") do return fail("--wait needs a single node")
+			count := 0
+			for ws in app.spaces {
+				if !has_tag(ws, tag) do continue
+				sub := make([dynamic]string, context.temp_allocator)
+				append(&sub, raw[0], fmt.tprintf("%d", ws.id))
+				append(&sub, ..args[1:])
+				res := ctl_handle(app, sub[:])
+				if !res.ok do return res
+				count += 1
+			}
+			if count == 0 do return fail("no node tagged %q", tag)
+			return done(fmt.tprintf("%d", count))
+		}
+		return fail("%s takes one node; @%s selects many", raw[0], tag)
 	}
 	// everything else acts on one node
 	if len(args) < 1 do return fail("usage: %s NODE ...", raw[0])
@@ -650,6 +735,11 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		if !strings.has_suffix(path, ".png") do return fail("the file must end in .png")
 		if err := snapshot_node(app, ws, path); err != "" do return fail("%s", err)
 		return done(path)
+	case "tag", "untag":
+		for t in rest {
+			if raw[0] == "tag" {add_tag(ws, t)} else {remove_tag(ws, t)}
+		}
+		return done(strings.join(ws.tags[:], " ", context.temp_allocator))
 	case "review":
 		base, _ := option(&args, "--base")
 		rv, err := open_review(app, ws, base)
@@ -835,12 +925,19 @@ ctl_client :: proc(argv: []string) -> int {
 			}
 			v = node
 		}
-		if a == "-" && i > 0 && (args[0] == "send" || args[0] == "paste") {
+		if a == "-" && i > 0 && (args[0] == "send" || args[0] == "paste" || (args[0] == "board" && i == 3)) {
 			data, _ := os.read_entire_file(os.stdin, context.temp_allocator)
 			v = string(data)
 		}
 		if i > 0 do strings.write_rune(&sb, FIELD_SEP)
 		escape_field(v, &sb)
+	}
+	// board entries remember which node wrote them
+	if len(args) > 1 && args[0] == "board" && args[1] == "set" && node != "" {
+		strings.write_rune(&sb, FIELD_SEP)
+		escape_field("--from", &sb)
+		strings.write_rune(&sb, FIELD_SEP)
+		escape_field(node, &sb)
 	}
 	strings.write_byte(&sb, '\n')
 	addr, ok := unix_addr(path)

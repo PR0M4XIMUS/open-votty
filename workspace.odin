@@ -44,6 +44,59 @@ Workspace :: struct {
 	diff:      Diff_Stat,
 	diff_ok:   bool,
 	diff_at:   time.Tick,
+	tags:      [dynamic]string,
+}
+
+Board_Entry :: struct {
+	key:  string,
+	text: string,
+	by:   int, // node that wrote it, 0 for outside votty
+	at:   time.Time,
+}
+
+board_set :: proc(app: ^App, key, text: string, by: int) {
+	for &e in app.board do if e.key == key {
+		delete(e.text)
+		e.text = strings.clone(text)
+		e.by, e.at = by, time.now()
+		return
+	}
+	append(&app.board, Board_Entry{strings.clone(key), strings.clone(text), by, time.now()})
+}
+
+board_remove :: proc(app: ^App, key: string) -> bool {
+	for e, i in app.board do if e.key == key {
+		delete(e.key)
+		delete(e.text)
+		ordered_remove(&app.board, i)
+		return true
+	}
+	return false
+}
+
+board_free :: proc(app: ^App) {
+	for e in app.board {
+		delete(e.key)
+		delete(e.text)
+	}
+	delete(app.board)
+}
+
+has_tag :: proc(ws: ^Workspace, tag: string) -> bool {
+	for t in ws.tags do if t == tag do return true
+	return false
+}
+
+add_tag :: proc(ws: ^Workspace, tag: string) {
+	if tag != "" && !has_tag(ws, tag) do append(&ws.tags, strings.clone(tag))
+}
+
+remove_tag :: proc(ws: ^Workspace, tag: string) {
+	for t, i in ws.tags do if t == tag {
+		delete(t)
+		ordered_remove(&ws.tags, i)
+		return
+	}
 }
 
 // limits that flag a node as stuck; zero means off
@@ -205,6 +258,8 @@ space_index :: proc(app: ^App, ws: ^Workspace) -> int {
 }
 
 free_space :: proc(ws: ^Workspace) {
+	for t in ws.tags do delete(t)
+	delete(ws.tags)
 	question_clear(&ws.ask)
 	delete(ws.ask.options)
 	delete(ws.ask.text)

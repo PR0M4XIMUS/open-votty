@@ -4,12 +4,14 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "term"
 
 // one record per line, fields split by tabs with \ escapes:
 //   node ID X Y NAME           a workspace on the canvas
 //   tab ID TREE...             a tab of that node: L CWD for a pane, S STACK RATIO then both children
 //   edge FROM TO KIND COMMAND
+//   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT | board KEY TEXT
 //   current ID
 session_path :: proc(allocator := context.temp_allocator) -> string {
 	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
@@ -85,6 +87,15 @@ session_save :: proc(app: ^App) {
 		field(&sb, fmt.tprintf("%.0f", ws.pos.y))
 		field(&sb, string(ws.name[:]))
 		strings.write_byte(&sb, '\n')
+		for t in ws.tags {
+			strings.write_string(&sb, "tag")
+			field(&sb, fmt.tprintf("%d", ws.id))
+			field(&sb, t)
+			strings.write_byte(&sb, '\n')
+		}
+		if w := ws.watch; w.quiet > 0 || w.max > 0 || w.repeat > 0 {
+			fmt.sbprintf(&sb, "watch\t%d\t%d\t%d\t%d\n", ws.id, i64(w.quiet), i64(w.max), w.repeat)
+		}
 		for t in ws.tabs {
 			strings.write_string(&sb, "tab")
 			field(&sb, fmt.tprintf("%d", ws.id))
@@ -98,6 +109,12 @@ session_save :: proc(app: ^App) {
 		field(&sb, fmt.tprintf("%d", e.to))
 		field(&sb, "pipe" if e.kind == .Pipe else "after")
 		field(&sb, string(e.command[:]))
+		strings.write_byte(&sb, '\n')
+	}
+	for e in app.board {
+		strings.write_string(&sb, "board")
+		field(&sb, e.key)
+		field(&sb, e.text)
 		strings.write_byte(&sb, '\n')
 	}
 	if ws := cur_space(app); ws != nil do fmt.sbprintf(&sb, "current\t%d\n", ws.id)
@@ -198,6 +215,22 @@ session_load :: proc(app: ^App) -> bool {
 			t.root = root
 			t.focus = first_leaf(root)
 			append(&ws.tabs, t)
+		case "tag":
+			if len(f) < 3 do continue
+			id, _ := strconv.parse_int(f[1])
+			if ws := space_of(app, id); ws != nil do add_tag(ws, unfield(f[2]))
+		case "watch":
+			if len(f) < 5 do continue
+			id, _ := strconv.parse_int(f[1])
+			ws := space_of(app, id)
+			if ws == nil do continue
+			q, _ := strconv.parse_i64(f[2])
+			mx, _ := strconv.parse_i64(f[3])
+			rp, _ := strconv.parse_int(f[4])
+			ws.watch = {quiet = time.Duration(q), max = time.Duration(mx), repeat = rp}
+		case "board":
+			if len(f) < 3 do continue
+			board_set(app, unfield(f[1]), unfield(f[2]), 0)
 		case "edge":
 			if len(f) < 5 do continue
 			from, _ := strconv.parse_int(f[1])

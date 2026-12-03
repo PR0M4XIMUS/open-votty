@@ -176,10 +176,13 @@ fit_all :: proc(app: ^App) {
 		hi = {max(hi.x, ws.pos.x + w / s), max(hi.y, ws.pos.y + h / s)}
 	}
 	size := hi - lo
-	avail := [2]f32{f32(fw) * 0.9, f32(int(fh) - app.f.cell_h - 6) * 0.9}
+	// keep the bottom free for the board's notes
+	reserve := f32(app.f.cell_h + 6)
+	if len(app.board) > 0 do reserve += f32((app.f.cell_h + 2) * 5 + 30)
+	avail := [2]f32{f32(fw) * 0.9, (f32(fh) - reserve) * 0.9}
 	app.ov.zoom = clamp(min(avail.x / (size.x * app.scale), avail.y / (size.y * app.scale)), 0.3, 1)
 	s := ov_scale(app)
-	app.ov.pan = {(f32(fw) - size.x * s) / 2 - lo.x * s, (f32(int(fh) - app.f.cell_h - 6) - size.y * s) / 2 - lo.y * s}
+	app.ov.pan = {(f32(fw) - size.x * s) / 2 - lo.x * s, (f32(fh) - reserve - size.y * s) / 2 - lo.y * s}
 }
 
 draw_overview :: proc(app: ^App, w, h: int) {
@@ -200,6 +203,7 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	for ws in app.spaces do draw_card(app, ws, w, h)
 	draw_edge_labels(app, labels[:])
 	if !ov.hide_history do draw_history(app, w, h)
+	draw_board(app, w, h)
 	// key help along the bottom
 	help := "enter open · n new · w worktree · v review · r rename · p pipe · a after · u unlink · s send · h history · x close · esc"
 	if ov.renaming do help = "type a command  enter link  esc cancel" if ov.link.to != 0 else "type a name  enter save  esc cancel"
@@ -273,6 +277,7 @@ draw_card :: proc(app: ^App, ws: ^Workspace, w, h: int) {
 	lx := x + cw - f32(text_width(f, label)) - 8
 	nx := draw_text(r, f, x + 8, y + 4, fmt.tprintf("%d  ", ws.id), pack(0x6b7280, 1), lx)
 	nx = draw_text(r, f, nx, y + 4, name, pack(0xe6e8ee, 1), lx - 8)
+	for t in ws.tags do nx = draw_text(r, f, nx + f32(f.cell_w), y + 4, fmt.tprintf("#%s", t), pack(0x8fb3d9, 1), lx - 8)
 	caret := nx
 	draw_text(r, f, lx, y + 4, label, pack(lcolor, 1))
 	// footer: the latest notification, else where the node is working
@@ -842,4 +847,31 @@ snapshot_node :: proc(app: ^App, ws: ^Workspace, path: string) -> string {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	if stbiw.write_png(cpath, i32(w), i32(h), 4, raw_data(flipped), i32(stride)) == 0 do return fmt.tprintf("cannot write %s", path)
 	return ""
+}
+
+// the shared board as sticky notes along the bottom left
+draw_board :: proc(app: ^App, w, h: int) {
+	if len(app.board) == 0 do return
+	r := &app.r
+	f := &app.f
+	nw := f32(f.cell_w * 28)
+	lh := f32(f.cell_h + 2)
+	x: f32 = 12
+	bottom := f32(h) - f32(f.cell_h + 6) - 12
+	shown := app.board[max(len(app.board) - 4, 0):]
+	for e in shown {
+		lines := strings.split_lines(e.text, context.temp_allocator)
+		n := min(len(lines), 4)
+		nh := lh * f32(n + 1) + 10
+		y := bottom - nh
+		push_rect(r, x + 3, y + 4, nw, nh, pack(0x000000, 0.35))
+		push_rect(r, x, y, nw, nh, pack(0x3a3320, 0.97))
+		push_rect(r, x, y, nw, 2, pack(0xe8c55a, 1))
+		flush_rects(r, .Solid)
+		draw_text(r, f, x + 8, y + 5, e.key, pack(0xf2d27a, 1), x + nw - 8)
+		for l, i in lines[:n] do draw_text(r, f, x + 8, y + 5 + lh * f32(i + 1), l, pack(0xe6e2d4, 1), x + nw - 8)
+		flush_glyphs(r, f)
+		x += nw + 12
+		if x + nw > f32(w) * 0.6 do break
+	}
 }

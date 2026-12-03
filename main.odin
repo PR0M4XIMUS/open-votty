@@ -67,6 +67,7 @@ App :: struct {
 	ctl:         Ctl,
 	ask_seq:     u64,
 	watch_at:    time.Tick,
+	board:       [dynamic]Board_Entry,
 	space:       int,
 	drag:        ^Pane, // pane receiving a mouse drag
 	drag_split:  ^Node, // split whose divider is being dragged
@@ -658,6 +659,7 @@ main :: proc() {
 		delete(app.tab_hits)
 		overview_free(app)
 		edges_free(app)
+		board_free(app)
 	}
 	app.blink_on = true
 	app.focused = true
