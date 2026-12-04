@@ -14,6 +14,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 		cmd:      []string,
 		watch:    Watch,
 		tags:     []string,
+		agent:    bool,
 	}
 	nodes := make([dynamic]Planned, context.temp_allocator)
 	links := make([dynamic][]string, context.temp_allocator)
@@ -51,6 +52,8 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 					v, ok := strconv.parse_int(w[7:], 10)
 					if !ok do return fail_line(n, fmt.tprintf("bad repeat %q", w))
 					p.watch.repeat = v
+				case w == "agent":
+					p.agent = true
 				case w == "worktree":
 					p.worktree = true
 				case strings.has_prefix(w, "worktree="):
@@ -79,7 +82,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 	for p in nodes {
 		ws := node_arg(app, p.name)
 		if ws == nil {
-			made, err := open_node_with(app, p.name, p.cwd, p.worktree, p.branch, p.cmd, false)
+			made, err := open_node_with(app, p.name, p.cwd, p.worktree, p.branch, p.cmd, false, p.agent)
 			if made == nil do return {ok = false, body = fmt.tprintf("%s%s: %s", strings.to_string(sb), p.name, err)}
 			made.pos = origin + {f32(placed % 3) * 500, f32(placed / 3) * 380}
 			placed += 1

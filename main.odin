@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 @(require) import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
@@ -23,6 +24,7 @@ Pane :: struct {
 	exited: bool,
 	hold:   bool, // stays open after its command exits so the result can be read
 	argv:    []string, // the command it was started with, when not a shell
+	run:     Run_Stream, // a votty run caller watching this pane
 	spawned: time.Time,
 	sel:    Selection,
 	mouse_btn:  int, // button held for drag reports, -1 none
@@ -66,6 +68,7 @@ App :: struct {
 	edges:       [dynamic]Edge,
 	ctl:         Ctl,
 	ask_seq:     u64,
+	spawn_env:   []string, // extra environment for the next pane, set around a spawn
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
 	space:       int,
@@ -133,6 +136,9 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=votty")
 	if app.ctl.path != "" do append(&env, strings.concatenate({"VOTTY_SOCKET=", app.ctl.path}, context.temp_allocator))
 	if ws := cur_space(app); ws != nil do append(&env, fmt.tprintf("VOTTY_NODE=%d", ws.id))
+	// a caller's environment for votty run comes after ours, so the defaults above win
+	append(&env, ..app.spawn_env)
+	if ws := cur_space(app); ws != nil && ws.agent do append(&env, ..agent_env(app))
 	ws := term.Winsize{u16(rows), u16(cols), u16(cols * app.f.cell_w), u16(rows * app.f.cell_h)}
 	argv := command
 	if len(argv) == 0 do argv = app.command
@@ -163,6 +169,7 @@ pane_close :: proc(app: ^App, p: ^Pane) {
 	release_textures(&app.r, &p.vt.gfx)
 	term.pty_close(p.pty)
 	term.destroy_term(p.vt)
+	run_detach(p)
 	pane_gpu_free(&p.gpu)
 	for a in p.argv do delete(a)
 	delete(p.argv)
@@ -210,6 +217,7 @@ pane_pump :: proc(app: ^App, p: ^Pane) -> bool {
 		term.feed(p.vt, p.buf[:])
 		p.out_tick = time.tick_now()
 		app.dirty = true
+		run_forward(p, p.buf[:])
 	}
 	pane_events(app, p)
 	if p.vt.gfx.changed {
@@ -258,6 +266,7 @@ pane_exited :: proc(app: ^App, p: ^Pane) {
 	ws.exit_code = code
 	ws.has_exit = true
 	ws.finished += 1
+	run_finish(p, code)
 	emit_event(app, "exited", ws)
 	run_after_edges(app, ws, code)
 	ctl_resolve(app)
@@ -544,7 +553,9 @@ main :: proc() {
 	for sig in ([]posix.Signal{.SIGTERM, .SIGINT, .SIGHUP}) do posix.signal(sig, on_quit_signal)
 
 	args := os.args[1:]
+	if filepath.base(os.args[0]) == SHIM_NAME do os.exit(shim_main(args))
 	if len(args) > 0 && args[0] == "ctl" do os.exit(ctl_client(args[1:]))
+	if len(args) > 0 && args[0] == "run" do os.exit(run_client(args[1:]))
 	config_defaults(&app.cfg)
 	defer config_destroy(&app.cfg)
 	cfg_file := config_path()
@@ -695,6 +706,7 @@ main :: proc() {
 				p.vt.gfx.changed = false
 				app.dirty = true
 			}
+			run_check(app, p)
 			if p.exited do continue
 			if !pane_pump(app, p) {
 				pane_exited(app, p)

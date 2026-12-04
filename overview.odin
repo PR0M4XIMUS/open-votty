@@ -548,6 +548,7 @@ jump_waiting :: proc(app: ^App) {
 Edge_Kind :: enum u8 {
 	Pipe, // send output on request
 	After, // run a command when the source succeeds
+	Runs, // the source's commands run in the target
 }
 
 Edge :: struct {
@@ -684,6 +685,15 @@ draw_connector :: proc(app: ^App, a, b: ^Workspace, color: u32) -> (lx, ly: f32)
 	th := max(2 * s, 1.5)
 	ax, ay, aw, ah, _ := card_rect(app, a)
 	bx, by, bw, bh, _ := card_rect(app, b)
+	// straight down when the target sits below with the columns overlapping
+	if by >= ay + ah && bx < ax + aw && bx + bw > ax {
+		cx := (max(ax, bx) + min(ax + aw, bx + bw)) / 2
+		if !hits_card(app, a, b, cx, ay + ah, cx + th, by) {
+			push_rect(r, cx - th / 2, ay + ah, th, by - ay - ah, color)
+			push_rect(r, cx - 3 * th, by - 5 * th, 6 * th, 5 * th, color)
+			return cx + f32(app.f.cell_w * 4), (ay + ah + by) / 2 - f32(app.f.cell_h) / 2
+		}
+	}
 	sx, sy := ax + aw, ay + ah / 2
 	ex, ey := bx, by + bh / 2
 	midx := (sx + ex) / 2
@@ -718,9 +728,16 @@ draw_edges :: proc(app: ^App, labels: ^[dynamic]Edge_Label) {
 	for e in app.edges {
 		a, b := space_of(app, e.from), space_of(app, e.to)
 		if a == nil || b == nil do continue
-		color := u32(0x6ab0f3) if e.kind == .Pipe else 0x7ec87a
+		color := u32(0x6ab0f3)
+		text := "pipe"
+		switch e.kind {
+		case .Pipe:
+		case .After:
+			color, text = 0x7ec87a, fmt.tprintf("after: %s", string(e.command[:]))
+		case .Runs:
+			color, text = 0x8a93a3, "runs"
+		}
 		lx, ly := draw_connector(app, a, b, pack(color, 0.9))
-		text := "pipe" if e.kind == .Pipe else fmt.tprintf("after: %s", string(e.command[:]))
 		if len(text) > 32 do text = fmt.tprintf("%s…", text[:31])
 		append(labels, Edge_Label{lx, ly, text, color})
 	}

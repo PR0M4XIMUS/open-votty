@@ -2,16 +2,12 @@ package term
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
 import "core:thread"
 
-foreign import libc "system:c"
-
-foreign libc {
-	@(link_name = "environ") c_environ: [^]cstring
-}
 
 TIOCSWINSZ :: 0x5414
 TIOCSCTTY :: 0x540E
@@ -77,11 +73,11 @@ pty_spawn :: proc(argv: []string, env: []string, ws: Winsize, notify: proc(data:
 	cargv[0] = strings.clone_to_cstring(find_program(argv[0], env), context.temp_allocator)
 	cenv := make([dynamic]cstring, context.temp_allocator)
 	for e in env do append(&cenv, strings.clone_to_cstring(e, context.temp_allocator))
-	outer: for i := 0; c_environ != nil && c_environ[i] != nil; i += 1 {
-		s := string(c_environ[i])
+	inherited, _ := os.environ(context.temp_allocator)
+	outer: for s in inherited {
 		key := s[:strings.index_byte(s, '=') + 1]
 		for e in env do if strings.has_prefix(e, key) do continue outer
-		append(&cenv, c_environ[i])
+		append(&cenv, strings.clone_to_cstring(s, context.temp_allocator))
 	}
 	append(&cenv, nil)
 	ccwd := strings.clone_to_cstring(cwd, context.temp_allocator) if cwd != "" else nil
@@ -106,10 +102,7 @@ find_program :: proc(name: string, env: []string) -> string {
 	path := ""
 	for e in env do if strings.has_prefix(e, "PATH=") do path = e[5:]
 	if path == "" {
-		for i := 0; c_environ != nil && c_environ[i] != nil; i += 1 {
-			s := string(c_environ[i])
-			if strings.has_prefix(s, "PATH=") do path = s[5:]
-		}
+		path = os.get_env("PATH", context.temp_allocator)
 	}
 	for dir in strings.split_iterator(&path, ":") {
 		full := strings.concatenate({dir if dir != "" else ".", "/", name}, context.temp_allocator)
@@ -236,6 +229,13 @@ pty_reap :: proc(p: ^Pty) -> bool {
 		p.reaped = true
 	}
 	return p.reaped
+}
+
+// signals the child's whole process group, e.g. when whoever started it gave up
+pty_kill :: proc(p: ^Pty, sig: linux.Signal) {
+	if p.reaped do return
+	linux.kill(-p.pid, sig)
+	linux.kill(p.pid, sig)
 }
 
 pty_close :: proc(p: ^Pty) {

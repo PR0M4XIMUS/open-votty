@@ -107,7 +107,12 @@ session_save :: proc(app: ^App) {
 		strings.write_string(&sb, "edge")
 		field(&sb, fmt.tprintf("%d", e.from))
 		field(&sb, fmt.tprintf("%d", e.to))
-		field(&sb, "pipe" if e.kind == .Pipe else "after")
+		kinds := [Edge_Kind]string {
+			.Pipe  = "pipe",
+			.After = "after",
+			.Runs  = "runs",
+		}
+		field(&sb, kinds[e.kind])
 		field(&sb, string(e.command[:]))
 		strings.write_byte(&sb, '\n')
 	}
@@ -218,7 +223,12 @@ session_load :: proc(app: ^App) -> bool {
 		case "tag":
 			if len(f) < 3 do continue
 			id, _ := strconv.parse_int(f[1])
-			if ws := space_of(app, id); ws != nil do add_tag(ws, unfield(f[2]))
+			if ws := space_of(app, id); ws != nil {
+				tag := unfield(f[2])
+				add_tag(ws, tag)
+				// agent nodes come back routing their commands again
+				if tag == "agent" do ws.agent = true
+			}
 		case "watch":
 			if len(f) < 5 do continue
 			id, _ := strconv.parse_int(f[1])
@@ -235,7 +245,10 @@ session_load :: proc(app: ^App) -> bool {
 			if len(f) < 5 do continue
 			from, _ := strconv.parse_int(f[1])
 			to, _ := strconv.parse_int(f[2])
-			add_edge(app, from, to, .Pipe if f[3] == "pipe" else .After, unfield(f[4]))
+			kind := Edge_Kind.After
+			if f[3] == "pipe" do kind = .Pipe
+			if f[3] == "runs" do kind = .Runs
+			add_edge(app, from, to, kind, unfield(f[4]))
 		case "current":
 			if len(f) > 1 do current, _ = strconv.parse_int(f[1])
 		}

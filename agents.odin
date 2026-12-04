@@ -31,10 +31,28 @@ status, and arrows between related nodes. You can drive all of this with ` + "`v
 - **Worktrees**: a node can get its own ` + "`git worktree`" + ` and branch, so parallel agents never
   edit the same checkout.
 
+### Running commands where the user can see them
+
+The user wants to watch what you run. Prefer
+
+` + "```" + `
+votty run -- <command> [args...]
+` + "```" + `
+
+over running a command directly. It runs the command in your node's *runs* node (a tab per
+command, kept with its result), streams the output back to you as it happens, and exits with
+the command's own status, so it is a drop-in replacement. Terminal colors are stripped from
+what you receive. If you are interrupted or time out, the command is stopped too.
+
+Nodes started as agents (` + "`votty ctl new --agent`" + ` or ` + "`agent`" + ` in a team file) do this for you:
+their ` + "`$SHELL`" + ` is votty's shim, so every ` + "`$SHELL -c`" + ` your tools run already shows up in the
+runs node. In such a node you do not need ` + "`votty run`" + ` at all.
+
 ### Commands
 
 | command | what it does |
 |---|---|
+| ` + "`votty run [--node NAME] [--title T] -- CMD...`" + ` | run a command visibly in a runs node and mirror its output and exit status |
 | ` + "`votty ctl list [--json]`" + ` | every node: id, name, status, exit, program, branch, cwd, note |
 | ` + "`votty ctl status NODE [--json]`" + ` | one node; json adds idle_ms, duration_ms and a read cursor |
 | ` + "`votty ctl new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]`" + ` | open a node, prints its id |
@@ -55,7 +73,7 @@ status, and arrows between related nodes. You can drive all of this with ` + "`v
 | ` + "`votty ctl board set KEY TEXT` / `get KEY` / `rm KEY` / `list`" + ` | a shared board for plans and decisions, shown on the overview |
 | ` + "`votty ctl link FROM TO pipe` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
-| ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, notify, attention, ask, answered, stuck, board, closed |
+| ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 
 Use ` + "`TEXT -`" + ` with send or paste to read the text from stdin. All commands exit non zero on
@@ -92,10 +110,10 @@ failure and print the reason.
 A team file sets up a whole workflow with one ` + "`votty ctl up team.votty`" + `:
 
 ` + "```" + `
-# node NAME [cwd=DIR] [worktree[=BRANCH]] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [-- COMMAND...]
+# node NAME [cwd=DIR] [worktree[=BRANCH]] [agent] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [-- COMMAND...]
 node planner
-node backend  worktree=feat/api  tag=workers watch=10m repeat=3 -- claude
-node frontend worktree=feat/ui   tag=workers watch=10m repeat=3 -- claude
+node backend  worktree=feat/api  agent tag=workers watch=10m repeat=3 -- claude
+node frontend worktree=feat/ui   agent tag=workers watch=10m repeat=3 -- claude
 node tests    cwd=.
 node server   cwd=. -- make run
 # link FROM TO pipe | after COMMAND...

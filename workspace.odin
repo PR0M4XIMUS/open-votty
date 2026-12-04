@@ -45,6 +45,7 @@ Workspace :: struct {
 	diff_ok:   bool,
 	diff_at:   time.Tick,
 	tags:      [dynamic]string,
+	agent:     bool, // panes get the votty-sh $SHELL so commands show up in a runs node
 }
 
 Board_Entry :: struct {
@@ -375,12 +376,14 @@ new_tab :: proc(app: ^App) -> bool {
 }
 
 // opens a node; it becomes the current workspace unless activate is false
-new_workspace :: proc(app: ^App, cwd := "", command: []string = nil, name := "", activate := true) -> ^Workspace {
+new_workspace :: proc(app: ^App, cwd := "", command: []string = nil, name := "", activate := true, agent := false) -> ^Workspace {
 	dir := cwd if cwd != "" else focused_cwd(app)
 	prev := app.space
 	ws := new(Workspace)
 	app.next_id += 1
 	ws.id = app.next_id
+	ws.agent = agent
+	if agent do add_tag(ws, "agent")
 	append(&ws.name, name if name != "" else fmt.tprintf("node %d", ws.id))
 	// place it next to the last node on the canvas
 	if len(app.spaces) > 0 {

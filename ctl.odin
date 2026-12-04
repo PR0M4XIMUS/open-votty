@@ -6,6 +6,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -222,6 +223,8 @@ ctl_process :: proc(app: ^App) {
 			posix.fcntl(r.conn, .SETFL, flags | posix.O_NONBLOCK)
 			send_all(r.conn, "ok\n")
 			append(&c.subs, r.conn)
+		case res.run != nil:
+			run_attach(res.run, r.conn)
 		case res.wait.node != 0:
 			w := res.wait
 			w.conn = r.conn
@@ -341,7 +344,6 @@ ctl_resolve :: proc(app: ^App) {
 }
 
 // true when the other end hung up while we were holding its connection
-@(private = "file")
 client_gone :: proc(conn: posix.FD) -> bool {
 	pfd := [1]posix.pollfd{{fd = conn, events = {.IN}}}
 	if posix.poll(raw_data(pfd[:]), 1, 0) <= 0 do return false
@@ -480,7 +482,9 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   list [--tag T] [--json]                one line per node: id name status exit program branch cwd note
   status NODE [--json]
   history NODE [--limit N] [--json]      commands the node ran: start, exit, duration, command line
-  new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]
+  new [--name N] [--cwd D] [--bg] [--agent] [--worktree [BRANCH]] [-- CMD...]
+                                         --agent: commands its programs run through $SHELL -c
+                                         show up live in a "NAME runs" node
                                          prints the new id; --worktree gives it its own git worktree
   up FILE                                create the nodes and links a team file describes
   close NODE | rename NODE NAME | focus NODE | overview
@@ -507,13 +511,15 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
   events                                 stream node events as json lines
-  init [FILE]                            describe votty to agents at the end of AGENTS.md`
+  init [FILE]                            describe votty to agents at the end of AGENTS.md
+also: votty run [--node NAME] [--title T] -- CMD...   run a command where the user can watch it`
 
 Ctl_Result :: struct {
 	ok:        bool,
 	body:      string,
 	wait:      Ctl_Waiter,
 	subscribe: bool,
+	run:       ^Pane, // the connection streams this pane's output until it exits
 }
 
 @(private = "file")
@@ -588,6 +594,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return done(strings.to_string(sb))
 		}
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
+	case "run":
+		return run_request(app, args[:])
 	case "up":
 		if len(args) < 2 do return fail("usage: up FILE")
 		return team_up(app, args[0], args[1])
@@ -595,6 +603,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		name, _ := option(&args, "--name")
 		cwd, _ := option(&args, "--cwd")
 		bg := flag(&args, "--bg")
+		agent := flag(&args, "--agent")
 		branch, has_branch := option(&args, "--worktree")
 		if strings.has_prefix(branch, "--") do has_branch = false
 		if !has_branch && flag(&args, "--worktree") do has_branch, branch = true, ""
@@ -603,7 +612,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			cmd = args[i + 1:]
 			break
 		}
-		ws, err := open_node_with(app, name, cwd, has_branch, branch, cmd, !bg)
+		ws, err := open_node_with(app, name, cwd, has_branch, branch, cmd, !bg, agent)
 		if ws == nil do return fail("%s", err)
 		return done(fmt.tprintf("%d", ws.id))
 	case "link":
@@ -854,7 +863,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 }
 
 // opens a node, optionally on a fresh worktree; the error explains a nil node
-open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: string, cmd: []string, activate: bool) -> (^Workspace, string) {
+open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: string, cmd: []string, activate: bool, agent := false) -> (^Workspace, string) {
 	dir, label := cwd, name
 	if worktree {
 		wt, err := make_worktree(cwd if cwd != "" else focused_cwd(app), branch)
@@ -862,10 +871,60 @@ open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: str
 		dir = wt
 		if label == "" do label = filepath.base(wt)
 	}
-	ws := new_workspace(app, dir, cmd, label, activate)
+	ws := new_workspace(app, dir, cmd, label, activate, agent)
 	if ws == nil do return nil, "cannot start the node"
 	if app.ov.open do app.ov.sel = ws
 	return ws, ""
+}
+
+// sockets to try: this node's votty, else every instance of this user, newest first
+ctl_socket_paths :: proc() -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	if p := os.get_env("VOTTY_SOCKET", context.temp_allocator); p != "" {
+		append(&out, p)
+		return out[:]
+	}
+	Found :: struct {
+		path: string,
+		at:   time.Time,
+	}
+	found := make([dynamic]Found, context.temp_allocator)
+	if fis, err := os.read_all_directory_by_path(integration_dir(), context.temp_allocator); err == nil {
+		for fi in fis do if strings.has_prefix(fi.name, "ctl-") && strings.has_suffix(fi.name, ".sock") do append(&found, Found{fi.fullpath, fi.modification_time})
+	}
+	slice.sort_by(found[:], proc(a, b: Found) -> bool {return time.diff(b.at, a.at) < 0})
+	for f in found do append(&out, f.path)
+	return out[:]
+}
+
+// a connection to the first votty that answers; -1 when none is running
+ctl_open :: proc() -> posix.FD {
+	for p in ctl_socket_paths() do if fd := ctl_connect(p); fd >= 0 do return fd
+	return -1
+}
+
+// connects to votty; -1 when it is not running
+ctl_connect :: proc(path: string) -> posix.FD {
+	addr, ok := unix_addr(path)
+	if !ok do return -1
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1
+	if posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK {
+		posix.close(fd)
+		return -1
+	}
+	return fd
+}
+
+// one request line from fields
+ctl_encode :: proc(args: []string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for a, i in args {
+		if i > 0 do strings.write_rune(&sb, FIELD_SEP)
+		escape_field(a, &sb)
+	}
+	strings.write_byte(&sb, '\n')
+	return strings.to_string(sb)
 }
 
 // votty ctl ...: sends one request to the running instance and prints the answer
@@ -896,24 +955,6 @@ ctl_client :: proc(argv: []string) -> int {
 		fixed[0], fixed[1], fixed[2] = "up", string(data), filepath.dir(abs)
 		args = fixed
 	}
-	path := os.get_env("VOTTY_SOCKET", context.temp_allocator)
-	if path == "" {
-		// outside votty, talk to the newest instance of this user
-		dir := integration_dir()
-		newest: time.Time
-		if fis, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
-			for fi in fis {
-				if strings.has_prefix(fi.name, "ctl-") && strings.has_suffix(fi.name, ".sock") && time.diff(newest, fi.modification_time) > 0 {
-					newest = fi.modification_time
-					path = fi.fullpath
-				}
-			}
-		}
-	}
-	if path == "" {
-		fmt.eprintln("votty ctl: no running votty found")
-		return 1
-	}
 	node := os.get_env("VOTTY_NODE", context.temp_allocator)
 	sb := strings.builder_make(context.temp_allocator)
 	for a, i in args {
@@ -940,11 +981,9 @@ ctl_client :: proc(argv: []string) -> int {
 		escape_field(node, &sb)
 	}
 	strings.write_byte(&sb, '\n')
-	addr, ok := unix_addr(path)
-	if !ok do return 1
-	fd := posix.socket(.UNIX, .STREAM)
-	if fd < 0 || posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK {
-		fmt.eprintln("votty ctl: cannot connect to", path)
+	fd := ctl_open()
+	if fd < 0 {
+		fmt.eprintln("votty ctl: no running votty found")
 		return 1
 	}
 	req := transmute([]u8)strings.to_string(sb)
