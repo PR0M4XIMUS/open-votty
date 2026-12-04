@@ -45,9 +45,17 @@ status, and arrows between related nodes. You can drive all of this with ` + "`v
 | ` + "`votty ctl read NODE --since CURSOR --json`" + ` | lines produced after a cursor, plus the next cursor |
 | ` + "`votty ctl wait NODE [--idle S] [--timeout S]`" + ` | until the next command finishes, or the node is quiet for S seconds |
 | ` + "`votty ctl notify NODE TEXT`" + ` | mark a node as waiting for the user, with a message |
+| ` + "`votty ctl ask NODE QUESTION [--options A,B,C] [--timeout S]`" + ` | block until the user answers; prints the answer (non zero exit on timeout) |
+| ` + "`votty ctl answer NODE TEXT|N`" + ` | answer another node's pending question |
+| ` + "`votty ctl history NODE [--limit N] [--json]`" + ` | commands the node ran, with start time, duration and exit code |
+| ` + "`votty ctl watch NODE [--quiet 10m] [--max 30m] [--repeat 3] [--off]`" + ` | flag the node as stuck when it is busy but silent, a command runs too long, or the same command keeps failing |
+| ` + "`votty ctl review NODE [--base BRANCH]`" + ` | open a node paging the node's changes since it left BRANCH |
+| ` + "`votty ctl snapshot NODE FILE.png`" + ` | save a picture of the node; useful when a TUI or image is easier to see than to read |
+| ` + "`votty ctl tag NODE TAG...` / `untag`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them in send, paste and notify |
+| ` + "`votty ctl board set KEY TEXT` / `get KEY` / `rm KEY` / `list`" + ` | a shared board for plans and decisions, shown on the overview |
 | ` + "`votty ctl link FROM TO pipe` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
-| ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, notify, attention, closed |
+| ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, notify, attention, ask, answered, stuck, board, closed |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 
 Use ` + "`TEXT -`" + ` with send or paste to read the text from stdin. All commands exit non zero on
@@ -62,8 +70,10 @@ failure and print the reason.
 2. **Read narrowly.** Prefer ` + "`read --last`" + ` (one command's output) or ` + "`read --since`" + ` (only new
    lines) over reading whole screens. For a long running server, remember the cursor from
    ` + "`status NODE --json`" + ` and later ask ` + "`read NODE --since CURSOR --json`" + ` for what is new.
-3. **Ask, then wait.** When you need a decision, run ` + "`votty ctl notify self \"<what you need>\"`" + `
-   before stopping. The user sees your node turn orange and can jump to it with Ctrl+Shift+A.
+3. **Ask instead of guessing.** For a decision, run
+   ` + "`votty ctl ask self \"<question>\" --options yes,no`" + ` and act on what it prints. The user
+   sees the question on your node and answers with one key. Use ` + "`notify self`" + ` when you only
+   need attention and will stop anyway.
 4. **Parallel work gets worktrees.** For independent tasks, open a node per task with
    ` + "`--worktree <branch>`" + ` and give each its own agent or command. Merge through git, never by
    editing another node's checkout.
@@ -72,16 +82,20 @@ failure and print the reason.
    ` + "`wait --idle 2`" + ` to let it settle when there is no shell prompt to wait for.
 6. **Do not type into nodes you did not create** unless the user asked; other nodes may be
    the user's own shells or other agents mid-task. ` + "`list`" + ` shows what each node runs.
+7. **Share state on the board, not in chat logs.** Put the plan, decisions and hand-offs in
+   ` + "`votty ctl board set`" + ` so every node and the user see the same thing.
+8. **Check before you claim.** ` + "`history self --json`" + ` lists what actually ran and how it exited;
+   ` + "`status NODE --json`" + ` includes the branch's changes (files, insertions, deletions).
 
 ### Team files
 
 A team file sets up a whole workflow with one ` + "`votty ctl up team.votty`" + `:
 
 ` + "```" + `
-# node NAME [cwd=DIR] [worktree[=BRANCH]] [-- COMMAND...]
+# node NAME [cwd=DIR] [worktree[=BRANCH]] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [-- COMMAND...]
 node planner
-node backend  worktree=feat/api  -- claude
-node frontend worktree=feat/ui   -- claude
+node backend  worktree=feat/api  tag=workers watch=10m repeat=3 -- claude
+node frontend worktree=feat/ui   tag=workers watch=10m repeat=3 -- claude
 node tests    cwd=.
 node server   cwd=. -- make run
 # link FROM TO pipe | after COMMAND...
@@ -102,7 +116,12 @@ Paths are relative to the team file. Running ` + "`up`" + ` again reuses nodes t
 - **Reviewer**: ` + "`link coder reviewer pipe`" + `, then the coder (or the user, Ctrl+Shift+S) sends
   its diff or output straight into the reviewer's prompt.
 - **Babysitter**: a script loops on ` + "`votty ctl events`" + ` and calls ` + "`notify`" + ` or restarts a node
-  when something fails.
+  when something fails; ` + "`stuck`" + ` events come from watched nodes.
+- **Approval gate**: before anything irreversible (deploys, migrations, force pushes) the agent
+  runs ` + "`votty ctl ask self ...`" + ` and only proceeds on the expected answer.
+- **Review before merge**: when a worker finishes, ` + "`votty ctl review worker`" + ` opens its diff for
+  the user; a reviewer agent can read the same with ` + "`read --lines`" + `.
+- **Broadcast**: ` + "`votty ctl send @workers 'git pull --rebase' --enter`" + ` keeps every worker current.
 <!-- votty:end -->
 `
 
