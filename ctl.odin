@@ -511,6 +511,10 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
   events                                 stream node events as json lines
+  config get KEY | set KEY VALUE [--save] | unset KEY | list [--json] | reload
+                                         read or change settings live; --save writes the file
+  config path | check [FILE] | init [--force] | themes
+                                         these work without a running votty
   init [FILE]                            describe votty to agents at the end of AGENTS.md
 also: votty run [--node NAME] [--title T] -- CMD...   run a command where the user can watch it`
 
@@ -596,6 +600,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
 	case "run":
 		return run_request(app, args[:])
+	case "config":
+		return config_command(app, args[:], as_json)
 	case "up":
 		if len(args) < 2 do return fail("usage: up FILE")
 		return team_up(app, args[0], args[1])
@@ -862,6 +868,84 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	return fail("unknown command %q\n%s", raw[0], CTL_HELP)
 }
 
+// drops a runtime override of a setting; true when there was one
+@(private = "file")
+drop_override :: proc(app: ^App, key: string) -> bool {
+	dropped := false
+	#reverse for o, i in app.overrides {
+		eq := strings.index_byte(o, '=')
+		if eq >= 0 && strings.trim_space(o[:eq]) == key {
+			delete(o)
+			ordered_remove(&app.overrides, i)
+			dropped = true
+		}
+	}
+	return dropped
+}
+
+@(private = "file")
+config_command :: proc(app: ^App, args: []string, as_json: bool) -> Ctl_Result {
+	rest := make([dynamic]string, context.temp_allocator)
+	append(&rest, ..args)
+	save := flag(&rest, "--save")
+	if len(rest) < 1 do return fail("usage: config reload | get KEY | set KEY VALUE [--save] | unset KEY | list [--json] | path | check [FILE] | init [--force] | themes")
+	key := rest[1] if len(rest) > 1 else ""
+	switch rest[0] {
+	case "reload":
+		config_reload(app)
+		if len(app.toast) > 0 do return done(string(app.toast[:]))
+		return done()
+	case "get":
+		if v, ok := config_value(&app.cfg, key); ok do return done(v)
+		return fail("unknown setting %q", key)
+	case "set":
+		if len(rest) < 3 do return fail("usage: config set KEY VALUE [--save]")
+		value := strings.join(rest[2:], " ", context.temp_allocator)
+		// a bad value must be refused before it reaches the file
+		scratch: Config
+		config_defaults(&scratch)
+		msg := config_set(&scratch, key, value)
+		config_destroy(&scratch)
+		if msg != "" do return fail("%s", msg)
+		drop_override(app, key)
+		if save {
+			if err := config_save(app.cfg_file, key, value); err != "" do return fail("%s", err)
+		} else {
+			append(&app.overrides, fmt.aprintf("%s=%s", key, value))
+		}
+		config_reload(app)
+		if st := find_setting(key); st != nil && !st.live do return done(fmt.tprintf("%s applies to the next start", key))
+		return done()
+	case "unset":
+		if !drop_override(app, key) do return fail("%s is not overridden", key)
+		config_reload(app)
+		return done()
+	case "list":
+		Entry :: struct {
+			name:    string `json:"name"`,
+			value:   string `json:"value"`,
+			default: string `json:"default"`,
+			hint:    string `json:"hint"`,
+			doc:     string `json:"doc"`,
+			live:    bool `json:"live"`,
+		}
+		def: Config
+		config_defaults(&def)
+		defer config_destroy(&def)
+		out := make([]Entry, len(SETTINGS), context.temp_allocator)
+		sb := strings.builder_make(context.temp_allocator)
+		for st, i in SETTINGS {
+			v, _ := config_value(&app.cfg, st.name)
+			d, _ := config_value(&def, st.name)
+			out[i] = {st.name, strings.clone(v, context.temp_allocator), strings.clone(d, context.temp_allocator), st.hint, st.doc, st.live}
+			fmt.sbprintf(&sb, "%s = %s%s\n", st.name, v, "" if v == d else fmt.tprintf("  (default %s)", d))
+		}
+		if as_json do return done(to_json(out))
+		return done(strings.to_string(sb))
+	}
+	return fail("unknown config command %q", rest[0])
+}
+
 // opens a node, optionally on a fresh worktree; the error explains a nil node
 open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: string, cmd: []string, activate: bool, agent := false) -> (^Workspace, string) {
 	dir, label := cwd, name
@@ -931,6 +1015,9 @@ ctl_encode :: proc(args: []string) -> string {
 ctl_client :: proc(argv: []string) -> int {
 	args := argv
 	if len(args) > 0 && args[0] == "init" do return agents_init(args[1:])
+	if len(args) > 1 && args[0] == "config" {
+		if code, handled := config_local(args[1:]); handled do return code
+	}
 	if len(args) > 2 && args[0] == "snapshot" && !strings.has_prefix(args[2], "/") {
 		// the file is relative to the caller, not to votty
 		// the file does not exist yet, so join instead of resolving it

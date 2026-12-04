@@ -227,6 +227,8 @@ run_action :: proc(app: ^App, action: Action) -> bool {
 		switch_space(app, app.space - 1)
 	case .Overview:
 		overview_toggle(app)
+	case .Reload_Config:
+		config_reload(app)
 	case .Jump_Waiting:
 		jump_waiting(app)
 	case .Send_Output:

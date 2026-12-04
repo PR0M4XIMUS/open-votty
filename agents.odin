@@ -74,6 +74,7 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl link FROM TO pipe` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
 | ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
+| ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 
 Use ` + "`TEXT -`" + ` with send or paste to read the text from stdin. All commands exit non zero on

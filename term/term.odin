@@ -242,6 +242,21 @@ set_theme :: proc(t: ^Term, th: Theme) {
 	reset(t)
 }
 
+// switches a live terminal to new defaults; colors a program changed itself stay
+update_theme :: proc(t: ^Term, th: Theme) {
+	old := t.theme
+	for i in 0 ..< 256 do if t.palette[i] == old.palette[i] do t.palette[i] = th.palette[i]
+	if t.fg == old.fg do t.fg = th.fg
+	if t.bg == old.bg do t.bg = th.bg
+	if t.cursor_color == old.cursor_color do t.cursor_color = th.cursor_color
+	if t.shape == old.shape do t.shape = th.shape
+	if old.blink != th.blink {
+		if th.blink {t.modes += {.Cursor_Blink}} else {t.modes -= {.Cursor_Blink}}
+	}
+	t.theme = th
+	t.all_dirty = true
+}
+
 reset :: proc(t: ^Term) {
 	t.modes = {.Wrap, .Cursor_Visible, .Grapheme}
 	if t.theme.blink do t.modes += {.Cursor_Blink}

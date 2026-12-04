@@ -40,6 +40,7 @@ Action :: enum u8 {
 	Next_Workspace,
 	Prev_Workspace,
 	Overview,
+	Reload_Config,
 	Jump_Waiting,
 	Send_Output,
 }
@@ -191,6 +192,7 @@ DEFAULT_BINDINGS := [?]struct {
 	{"ctrl+shift+page_down", .Next_Workspace},
 	{"ctrl+shift+page_up", .Prev_Workspace},
 	{"ctrl+shift+space", .Overview},
+	{"ctrl+shift+r", .Reload_Config},
 	{"ctrl+shift+a", .Jump_Waiting},
 	{"ctrl+shift+s", .Send_Output},
 }
@@ -560,4 +562,204 @@ config_apply :: proc(c: ^Config, key, val: string) -> bool {
 lookup_binding :: proc(c: ^Config, key: i32, mods: term.Mods) -> Action {
 	for b in c.bindings do if b.key == key && b.mods == mods do return b.action
 	return .None
+}
+
+// the current value of a setting as it would be written in the file
+config_value :: proc(c: ^Config, key: string) -> (string, bool) {
+	hex :: proc(v: u32) -> string {return fmt.tprintf("#%06x", v)}
+	yes :: proc(v: bool) -> string {return "true" if v else "false"}
+	num :: proc(v: int) -> string {return fmt.tprintf("%d", v)}
+	real :: proc(v: f32) -> string {return fmt.tprintf("%g", v)}
+	switch key {
+	case "font":
+		return c.font, true
+	case "font_size":
+		return real(c.font_size), true
+	case "font_weight":
+		return c.font_weight, true
+	case "line_height":
+		return real(c.line_height), true
+	case "letter_spacing":
+		return num(c.letter_spacing), true
+	case "theme":
+		return c.theme, true
+	case "foreground":
+		return hex(c.fg), true
+	case "background":
+		return hex(c.bg), true
+	case "cursor_color":
+		return hex(c.cursor_color), true
+	case "selection_color":
+		return hex(c.selection), true
+	case "cursor_shape":
+		names := [term.Cursor_Shape]string {
+			.Block     = "block",
+			.Underline = "underline",
+			.Bar       = "bar",
+		}
+		return names[c.cursor_shape], true
+	case "cursor_blink":
+		return yes(c.cursor_blink), true
+	case "opacity":
+		return real(c.opacity), true
+	case "bold_is_bright":
+		return yes(c.bold_bright), true
+	case "padding":
+		return num(c.padding), true
+	case "tab_bar":
+		names := [Tab_Bar]string {
+			.Auto   = "auto",
+			.Always = "always",
+			.Never  = "never",
+		}
+		return names[c.tab_bar], true
+	case "copy_on_select":
+		return yes(c.copy_on_select), true
+	case "right_click":
+		names := [Right_Click]string {
+			.Copy_Paste = "copy_paste",
+			.Paste      = "paste",
+			.None       = "none",
+		}
+		return names[c.right_click], true
+	case "scroll_lines":
+		return num(c.scroll_lines), true
+	case "word_chars":
+		return c.word_chars, true
+	case "run_tabs":
+		return num(c.run_tabs), true
+	case "image_memory":
+		return num(c.image_memory >> 20), true
+	case "shell":
+		return c.shell, true
+	case "working_directory":
+		return c.cwd, true
+	case "scrollback":
+		return num(c.scrollback), true
+	case "shell_integration":
+		return yes(c.integration), true
+	case "columns":
+		return num(c.width), true
+	case "rows":
+		return num(c.height), true
+	case "restore_session":
+		return yes(c.restore), true
+	case "platform":
+		return c.platform, true
+	case "persistent_buffers":
+		return yes(c.persistent), true
+	case "stats":
+		return yes(c.stats), true
+	}
+	if strings.has_prefix(key, "color") {
+		i, ok := strconv.parse_int(key[5:])
+		if ok && i >= 0 && i < 16 {
+			if c.palette_set[i] do return hex(c.palette[i]), true
+			def: [256]u32
+			term.default_palette(&def)
+			return hex(def[i]), true
+		}
+	}
+	if strings.has_prefix(key, "env.") {
+		prefix := strings.concatenate({key[4:], "="}, context.temp_allocator)
+		for e in c.env do if strings.has_prefix(e, prefix) do return e[len(prefix):], true
+	}
+	return "", false
+}
+
+// writes key = value into the file: over its last active line, else at the end
+config_save :: proc(path, key, value: string) -> string {
+	// a dotfile symlink stays a symlink: the rename happens next to its target
+	real := path
+	if abs, err := os.get_absolute_path(path, context.temp_allocator); err == nil do real = abs
+	data, _ := os.read_entire_file(real, context.temp_allocator)
+	lines := strings.split(string(data), "\n", context.temp_allocator)
+	entry := fmt.tprintf("%s = %s", key, value)
+	found := -1
+	for l, i in lines {
+		t := strings.trim_space(l)
+		eq := strings.index_byte(t, '=')
+		if t == "" || t[0] == '#' || eq < 0 do continue
+		if strings.trim_space(t[:eq]) == key do found = i
+	}
+	out := strings.builder_make(context.temp_allocator)
+	text := string(data)
+	if found >= 0 {
+		for l, i in lines {
+			if i > 0 do strings.write_byte(&out, '\n')
+			strings.write_string(&out, entry if i == found else l)
+		}
+	} else {
+		strings.write_string(&out, text)
+		if len(text) > 0 && !strings.has_suffix(text, "\n") do strings.write_byte(&out, '\n')
+		strings.write_string(&out, entry)
+		strings.write_byte(&out, '\n')
+	}
+	os.make_directory_all(real[:max(strings.last_index_byte(real, '/'), 0)])
+	tmp := strings.concatenate({real, ".tmp"}, context.temp_allocator)
+	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(out)) != nil do return fmt.tprintf("cannot write %s", tmp)
+	if os.rename(tmp, real) != nil do return fmt.tprintf("cannot replace %s", real)
+	return ""
+}
+
+// a commented file listing every setting with its default
+config_template :: proc() -> string {
+	c: Config
+	config_defaults(&c)
+	defer config_destroy(&c)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "# votty configuration: key = value, later lines win.\n# saved changes apply at once; settings marked [restart] need a new window.\n# include = other.conf pulls in another file, env.NAME = value sets a variable\n# for every pane, color0..color15 set the palette.\n\n")
+	for st in SETTINGS {
+		value, _ := config_value(&c, st.name)
+		fmt.sbprintf(&sb, "# %s (%s)%s\n# %s = %s\n\n", st.doc, st.hint, "" if st.live else " [restart]", st.name, value)
+	}
+	strings.write_string(&sb, "# keyboard shortcuts: bind KEYS = action, or none to free the keys\n")
+	for b in DEFAULT_BINDINGS {
+		name, _ := fmt.enum_value_to_string(b.action)
+		fmt.sbprintf(&sb, "# bind %s = %s\n", b.keys, strings.to_lower(name, context.temp_allocator))
+	}
+	return strings.to_string(sb)
+}
+
+// votty ctl config commands that need no running votty
+config_local :: proc(args: []string) -> (code: int, handled: bool) {
+	if len(args) == 0 do return 0, false
+	switch args[0] {
+	case "path":
+		fmt.println(config_path())
+		return 0, true
+	case "themes":
+		for n in theme_names() do fmt.println(n)
+		return 0, true
+	case "check":
+		path := args[1] if len(args) > 1 else config_path()
+		c: Config
+		config_defaults(&c)
+		defer config_destroy(&c)
+		errors := make([dynamic]string, context.temp_allocator)
+		config_load(&c, path, &errors)
+		for e in errors do fmt.eprintln(e)
+		if len(errors) > 0 do return 1, true
+		if len(c.sources) == 0 {
+			fmt.println("no config file at", path, "- using the defaults")
+		} else {
+			fmt.printfln("ok: %d file%s", len(c.sources), "" if len(c.sources) == 1 else "s")
+		}
+		return 0, true
+	case "init":
+		force := len(args) > 1 && args[1] == "--force"
+		path := config_path()
+		if os.exists(path) && !force {
+			fmt.eprintln("votty ctl:", path, "already exists; --force replaces it")
+			return 1, true
+		}
+		os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+		if os.write_entire_file(path, transmute([]u8)config_template()) != nil {
+			fmt.eprintln("votty ctl: cannot write", path)
+			return 1, true
+		}
+		fmt.println("wrote", path)
+		return 0, true
+	}
+	return 0, false
 }

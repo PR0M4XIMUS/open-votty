@@ -69,6 +69,11 @@ App :: struct {
 	edges:       [dynamic]Edge,
 	ctl:         Ctl,
 	ask_seq:     u64,
+	cfg_file:    string,
+	overrides:   [dynamic]string, // -o and votty ctl config set, applied after the file
+	cfg_sig:     u64,
+	toast:       [dynamic]u8,
+	toast_until: time.Tick,
 	spawn_env:   []string, // extra environment for the next pane, set around a spawn
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
@@ -495,6 +500,7 @@ render :: proc(app: ^App) {
 	bg := fp.vt.bg if fp != nil else app.cfg.bg
 	if app.ov.open {
 		draw_overview(app, int(w), int(h))
+		draw_toast(app, int(w))
 		end_frame(&app.r)
 		glfw.SwapBuffers(app.win)
 		app.dirty = false
@@ -508,6 +514,7 @@ render :: proc(app: ^App) {
 	draw_borders(app)
 	no_clip(&app.r)
 	draw_tab_bar(app)
+	draw_toast(app, int(w))
 	if ws := cur_space(app); ws != nil && ws.ask.serial != 0 do draw_ask_banner(app, ws, int(w))
 	end_frame(&app.r)
 	el := time.tick_since(start)
@@ -559,20 +566,24 @@ main :: proc() {
 	if filepath.base(os.args[0]) == SHIM_NAME do os.exit(shim_main(args))
 	if len(args) > 0 && args[0] == "ctl" do os.exit(ctl_client(args[1:]))
 	if len(args) > 0 && args[0] == "run" do os.exit(run_client(args[1:]))
-	config_defaults(&app.cfg)
-	defer config_destroy(&app.cfg)
-	cfg_file := config_path()
-	overrides := make([dynamic]string, context.temp_allocator)
+	app.cfg_file = strings.clone(config_path())
+	defer {
+		delete(app.cfg_file)
+		for o in app.overrides do delete(o)
+		delete(app.overrides)
+		delete(app.toast)
+	}
 	for i := 0; i < len(args); i += 1 {
 		switch args[i] {
 		case "-c", "--config":
 			if i + 1 >= len(args) do usage()
 			i += 1
-			cfg_file = args[i]
+			delete(app.cfg_file)
+			app.cfg_file = strings.clone(args[i])
 		case "-o":
 			if i + 1 >= len(args) do usage()
 			i += 1
-			append(&overrides, args[i])
+			append(&app.overrides, strings.clone(args[i]))
 		case "-e":
 			if i + 1 >= len(args) do usage()
 			app.command = args[i + 1:]
@@ -582,17 +593,11 @@ main :: proc() {
 		}
 	}
 	load_errors := make([dynamic]string, context.temp_allocator)
-	config_load(&app.cfg, cfg_file, &load_errors)
+	app.cfg = config_build(app, &load_errors)
+	defer config_destroy(&app.cfg)
+	app.cfg_sig = config_signature(app)
 	for e in load_errors do fmt.eprintln("votty:", e)
 	defer term.budget_destroy(&app.images)
-	for o in overrides {
-		eq := strings.index_byte(o, '=')
-		if eq < 0 {
-			fmt.eprintln("votty: invalid option", o)
-		} else if msg := config_set(&app.cfg, strings.trim_space(o[:eq]), strings.trim_space(o[eq + 1:])); msg != "" {
-			fmt.eprintln("votty:", msg)
-		}
-	}
 	app.images.limit = app.cfg.image_memory
 	app.shell = strings.clone(app.cfg.shell) if app.cfg.shell != "" else default_shell()
 	defer delete(app.shell)
@@ -735,6 +740,7 @@ main :: proc() {
 		if time.tick_since(app.watch_at) >= time.Second {
 			app.watch_at = time.tick_now()
 			watch_tick(app)
+			config_tick(app)
 		}
 		if app.ov.open || len(app.ctl.subs) > 0 do refresh_diffs(app)
 		if len(app.spaces) == 0 do break

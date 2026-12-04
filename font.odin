@@ -212,6 +212,26 @@ fake_style :: proc(base: ^Face, bold: bool) -> ^Face {
 	return b
 }
 
+// swaps in another family, keeping the atlas textures; on failure nothing changes
+fonts_replace :: proc(f: ^Fonts, family: string, size, dpi_scale: f32, weight: string) -> bool {
+	next: Fonts
+	next.line_height, next.letter_spacing = f.line_height, f.letter_spacing
+	next.tex, next.ctex = f.tex, f.ctex
+	if !fonts_init(&next, family, size, dpi_scale, weight) {
+		// fontconfig always offers something, so this means the file would not load
+		next.tex, next.ctex = 0, 0
+		fonts_destroy(&next)
+		return false
+	}
+	generation := f.generation
+	f.tex, f.ctex = 0, 0
+	fonts_destroy(f)
+	f^ = next
+	// panes compare generations, so it must never repeat
+	f.generation += generation
+	return true
+}
+
 fonts_destroy :: proc(f: ^Fonts) {
 	for s in Style do if f.faces[s] != nil do free_face(f.faces[s])
 	for fb in f.fallbacks do free_face(fb)
