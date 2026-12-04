@@ -323,6 +323,7 @@ tab_panes :: proc(t: ^Tab) -> []^Node {
 }
 
 show_tab_bar :: proc(app: ^App) -> bool {
+	if app.cfg.tab_bar != .Auto do return app.cfg.tab_bar == .Always
 	return len(app.spaces) > 1 || (cur_space(app) != nil && len(cur_space(app).tabs) > 1)
 }
 
@@ -338,8 +339,8 @@ tab_area :: proc(app: ^App) -> (x, y, w, h: int) {
 }
 
 make_leaf :: proc(app: ^App, w, h: int, cwd := "", command: []string = nil) -> ^Node {
-	cols := max((w - 2 * PAD) / app.f.cell_w, 1)
-	rows := max((h - 2 * PAD) / app.f.cell_h, 1)
+	cols := max((w - 2 * pad(app)) / app.f.cell_w, 1)
+	rows := max((h - 2 * pad(app)) / app.f.cell_h, 1)
 	p := pane_open(app, cols, rows, cwd, command)
 	if p == nil do return nil
 	p.space = cur_space(app)
@@ -351,7 +352,7 @@ make_leaf :: proc(app: ^App, w, h: int, cwd := "", command: []string = nil) -> ^
 
 focused_cwd :: proc(app: ^App) -> string {
 	p := focused(app)
-	if p == nil do return ""
+	if p == nil do return app.cfg.cwd
 	return term.pty_cwd(p.pty, context.temp_allocator)
 }
 

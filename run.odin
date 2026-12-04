@@ -12,7 +12,6 @@ import "term"
 // after "ok\n" the stream is frames: 'D' u32le length then output bytes, and one
 // final 'X' i32le exit status.
 
-RUN_TABS :: 8 // finished runs kept per runs node
 RUN_QUEUE_MAX :: 16 << 20
 ENV_SEP :: "\x1e"
 SHIM_NAME :: "votty-sh"
@@ -118,7 +117,7 @@ add_run_tab :: proc(app: ^App, ws: ^Workspace, cwd: string, argv: []string) -> ^
 // closes the oldest finished runs once a runs node holds too many
 @(private = "file")
 trim_runs :: proc(app: ^App, ws: ^Workspace) {
-	for len(ws.tabs) > RUN_TABS {
+	for len(ws.tabs) > app.cfg.run_tabs {
 		victim: ^Tab
 		for t in ws.tabs {
 			finished := true

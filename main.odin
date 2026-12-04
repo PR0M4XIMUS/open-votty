@@ -12,7 +12,8 @@ import "term"
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
-PAD :: 4
+// space around a pane's text in device pixels
+pad :: proc(app: ^App) -> int {return int(f32(app.cfg.padding) * app.scale)}
 
 Pane :: struct {
 	vt:     ^term.Term,
@@ -133,6 +134,8 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 	term.set_cell_size(p.vt, app.f.cell_w, app.f.cell_h)
 	term.set_theme(p.vt, theme_of(&app.cfg))
 	env := make([dynamic]string, context.temp_allocator)
+	// the first entry for a name wins, so the user's env. settings go in front
+	append(&env, ..app.cfg.env[:])
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=votty")
 	if app.ctl.path != "" do append(&env, strings.concatenate({"VOTTY_SOCKET=", app.ctl.path}, context.temp_allocator))
 	if ws := cur_space(app); ws != nil do append(&env, fmt.tprintf("VOTTY_NODE=%d", ws.id))
@@ -181,8 +184,8 @@ pane_close :: proc(app: ^App, p: ^Pane) {
 
 pane_layout :: proc(app: ^App, p: ^Pane, x, y, w, h: int) {
 	p.x, p.y, p.w, p.h = x, y, w, h
-	cols := max((w - 2 * PAD) / app.f.cell_w, 1)
-	rows := max((h - 2 * PAD) / app.f.cell_h, 1)
+	cols := max((w - 2 * pad(app)) / app.f.cell_w, 1)
+	rows := max((h - 2 * pad(app)) / app.f.cell_h, 1)
 	term.set_cell_size(p.vt, app.f.cell_w, app.f.cell_h)
 	if cols != p.vt.cols || rows != p.vt.rows {
 		// reflow renumbers lines, so positions into them go stale
@@ -327,7 +330,7 @@ draw_pane :: proc(app: ^App, p: ^Pane, focused: bool) {
 	f := &app.f
 	t := p.vt
 	sync_pane(r, &p.gpu, f, t)
-	ox, oy := p.x + PAD, p.y + PAD
+	ox, oy := p.x + pad(app), p.y + pad(app)
 	clip(r, p.x, p.y, p.w, p.h)
 	push_rect(r, f32(p.x), f32(p.y), f32(p.w), f32(p.h), pack(t.bg, r.opacity))
 	flush_rects(r, .Solid, replace = true)
@@ -367,14 +370,14 @@ draw_search_bar :: proc(app: ^App, p: ^Pane) {
 	mode := "Aa" if s.case_sensitive else "aa"
 	label := "find: "
 	right := fmt.tprintf("%s  [%s alt+c]  enter/shift+enter  esc", status, mode)
-	rx := f32(p.x + p.w - PAD - text_width(f, right))
-	qx := f32(p.x + PAD + text_width(f, label))
+	rx := f32(p.x + p.w - 4 - text_width(f, right))
+	qx := f32(p.x + 4 + text_width(f, label))
 	qw := min(f32(text_width(f, string(p.query[:]))), max(rx - f32(f.cell_w) - qx, 0))
 	push_rect(r, f32(p.x), y, f32(p.w), f32(h), pack(0x30343c, 1))
 	push_rect(r, f32(p.x), y, f32(p.w), 1, pack(0x5577aa, 1))
 	push_rect(r, qx + qw, y + 1, 2, f32(f.cell_h), pack(0xffffff, 1))
 	flush_rects(r, .Solid)
-	draw_text(r, f, f32(p.x + PAD), y + 1, label, pack(0x8899aa, 1))
+	draw_text(r, f, f32(p.x + 4), y + 1, label, pack(0x8899aa, 1))
 	draw_text(r, f, qx, y + 1, string(p.query[:]), pack(0xffffff, 1), rx - f32(f.cell_w))
 	draw_text(r, f, rx, y + 1, right, pack(0x8899aa, 1))
 	flush_glyphs(r, f)
@@ -427,7 +430,7 @@ draw_link_underline :: proc(app: ^App, p: ^Pane, ox, oy: int) {
 draw_selection :: proc(app: ^App, p: ^Pane, ox, oy: int) {
 	if !p.sel.active do return
 	a, b := term.ordered(p.sel.a, p.sel.b)
-	highlight(app, p, ox, oy, a, b, pack(0x5577aa, 0.6))
+	highlight(app, p, ox, oy, a, b, pack(app.cfg.selection, 0.6))
 	flush_rects(&app.r, .Solid)
 }
 
@@ -525,7 +528,7 @@ draw_ask_banner :: proc(app: ^App, ws: ^Workspace, w: int) {
 	flush_rects(r, .Solid)
 	opts := strings.join(ws.ask.options[:], " / ", context.temp_allocator)
 	text := fmt.tprintf("? %s   %s   answer in the overview: ctrl+shift+space", string(ws.ask.text[:]), opts)
-	draw_text(r, f, f32(PAD * 2), y + 4, text, pack(0xf6d28a, 1), f32(w - PAD))
+	draw_text(r, f, 8, y + 4, text, pack(0xf6d28a, 1), f32(w - 4))
 	flush_glyphs(r, f)
 }
 
@@ -578,12 +581,16 @@ main :: proc() {
 			usage()
 		}
 	}
-	config_load(&app.cfg, cfg_file)
+	load_errors := make([dynamic]string, context.temp_allocator)
+	config_load(&app.cfg, cfg_file, &load_errors)
+	for e in load_errors do fmt.eprintln("votty:", e)
 	defer term.budget_destroy(&app.images)
 	for o in overrides {
 		eq := strings.index_byte(o, '=')
-		if eq < 0 || !config_set(&app.cfg, strings.trim_space(o[:eq]), strings.trim_space(o[eq + 1:])) {
+		if eq < 0 {
 			fmt.eprintln("votty: invalid option", o)
+		} else if msg := config_set(&app.cfg, strings.trim_space(o[:eq]), strings.trim_space(o[eq + 1:])); msg != "" {
+			fmt.eprintln("votty:", msg)
 		}
 	}
 	app.images.limit = app.cfg.image_memory
@@ -632,6 +639,7 @@ main :: proc() {
 	app.r.bold_bright = app.cfg.bold_bright
 
 	app.scale = window_scale(app.win)
+	app.f.line_height, app.f.letter_spacing = app.cfg.line_height, app.cfg.letter_spacing
 	if !fonts_init(&app.f, app.cfg.font, app.cfg.font_size, app.scale, app.cfg.font_weight) {
 		fmt.eprintln("votty: no usable font found")
 		os.exit(1)
@@ -642,7 +650,7 @@ main :: proc() {
 	ww, _ := glfw.GetWindowSize(app.win)
 	fw, _ := glfw.GetFramebufferSize(app.win)
 	k := f64(fw) / f64(max(ww, 1))
-	glfw.SetWindowSize(app.win, i32(f64(app.cfg.width * app.f.cell_w + 2 * PAD) / k), i32(f64(app.cfg.height * app.f.cell_h + 2 * PAD) / k))
+	glfw.SetWindowSize(app.win, i32(f64(app.cfg.width * app.f.cell_w + 2 * pad(app)) / k), i32(f64(app.cfg.height * app.f.cell_h + 2 * pad(app) + bar_height(app)) / k))
 
 
 	app.cursors = {

@@ -213,7 +213,7 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	bh := f32(f.cell_h + 6)
 	push_rect(r, 0, f32(h) - bh, f32(w), bh, pack(0x1c1e24, 0.95))
 	flush_rects(r, .Solid)
-	draw_text(r, f, f32(PAD * 2), f32(h) - bh + 3, help, pack(0x8a93a3, 1))
+	draw_text(r, f, 8, f32(h) - bh + 3, help, pack(0x8a93a3, 1))
 	flush_glyphs(r, f)
 }
 

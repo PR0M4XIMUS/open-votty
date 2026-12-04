@@ -71,7 +71,81 @@ Config :: struct {
 	restore:       bool, // reopen the nodes of the last session
 	stats:         bool,
 	image_memory:  int, // bytes for all panes together
+	padding:       int,
+	line_height:   f32,
+	letter_spacing: int,
+	selection:     u32,
+	copy_on_select: bool,
+	right_click:   Right_Click,
+	scroll_lines:  int,
+	word_chars:    string,
+	tab_bar:       Tab_Bar,
+	cwd:           string, // where the first node starts
+	run_tabs:      int,
+	env:           [dynamic]string, // KEY=value for every pane
+	theme:         string,
+	sources:       [dynamic]string, // files this config was read from
 	bindings:      [dynamic]Binding,
+}
+
+Right_Click :: enum u8 {
+	Copy_Paste, // copy a selection, otherwise paste
+	Paste,
+	None,
+}
+
+Tab_Bar :: enum u8 {
+	Auto,
+	Always,
+	Never,
+}
+
+Setting :: struct {
+	name: string,
+	hint: string, // accepted values
+	doc:  string,
+	live: bool, // takes effect on reload, not only at startup
+}
+
+// every plain setting; prefixed ones (color0..15, env.NAME, bind KEYS) are handled apart
+SETTINGS := [?]Setting {
+	{"font", "fontconfig family", "font family", true},
+	{"font_size", "4..200", "size in points", true},
+	{"font_weight", "light, regular, medium, bold or a number", "weight of the regular face", true},
+	{"line_height", "0.5..3", "cell height as a multiple of the font's", true},
+	{"letter_spacing", "-4..32", "pixels added to the cell width", true},
+	{"theme", "a built-in name or a file in the themes directory", "color scheme; later color settings override it", true},
+	{"foreground", "#rrggbb", "default text color", true},
+	{"background", "#rrggbb", "default background color", true},
+	{"cursor_color", "#rrggbb", "cursor color", true},
+	{"selection_color", "#rrggbb", "selection highlight", true},
+	{"cursor_shape", "block, underline or bar", "cursor shape", true},
+	{"cursor_blink", "true or false", "blink the cursor", true},
+	{"opacity", "0..1", "background opacity, needs a value below 1 at startup", true},
+	{"bold_is_bright", "true or false", "bold text uses the bright colors", true},
+	{"padding", "0..100", "pixels around the text of a pane", true},
+	{"tab_bar", "auto, always or never", "when to show the tab bar", true},
+	{"copy_on_select", "true or false", "copy text as soon as it is selected", true},
+	{"right_click", "copy_paste, paste or none", "what the right mouse button does", true},
+	{"scroll_lines", "1..100", "lines per wheel notch", true},
+	{"word_chars", "characters", "non alphanumerics a double click keeps in a word", true},
+	{"run_tabs", "1..100", "finished commands kept in a runs node", true},
+	{"image_memory", "1..16384", "megabytes of images across all panes", true},
+	{"shell", "path", "default shell for new panes", true},
+	{"working_directory", "path", "where the first node starts", true},
+	{"scrollback", "0..1000000", "history lines of new panes", true},
+	{"shell_integration", "true or false", "report commands from bash and zsh", true},
+	{"columns", "10..1000", "initial window width in cells", false},
+	{"rows", "3..500", "initial window height in cells", false},
+	{"restore_session", "true or false", "reopen the nodes of the last session", false},
+	{"platform", "auto, x11 or wayland", "window system", false},
+	{"persistent_buffers", "true or false", "write rows straight to mapped gpu memory", false},
+	{"stats", "true or false", "print rendering statistics on exit", false},
+}
+
+expand_home :: proc(path: string, allocator := context.temp_allocator) -> string {
+	if !strings.has_prefix(path, "~") do return strings.clone(path, allocator)
+	return strings.concatenate({os.get_env("HOME", context.temp_allocator), path[1:]}, allocator)
 }
 
 DEFAULT_BINDINGS := [?]struct {
@@ -204,6 +278,12 @@ config_defaults :: proc(c: ^Config) {
 	c.integration = true
 	c.restore = true
 	c.image_memory = 320 << 20
+	c.padding = 4
+	c.line_height = 1
+	c.selection = 0x5577aa
+	c.scroll_lines = 3
+	c.word_chars = strings.clone(term.WORD_CHARS)
+	c.run_tabs = 8
 	for d in DEFAULT_BINDINGS {
 		b, _ := parse_keys(d.keys)
 		b.action = d.action
@@ -216,6 +296,13 @@ config_destroy :: proc(c: ^Config) {
 	delete(c.font_weight)
 	delete(c.shell)
 	delete(c.platform)
+	delete(c.word_chars)
+	delete(c.cwd)
+	delete(c.theme)
+	for e in c.env do delete(e)
+	delete(c.env)
+	for f in c.sources do delete(f)
+	delete(c.sources)
 	delete(c.bindings)
 }
 
@@ -238,10 +325,16 @@ parse_bool :: proc(v: string) -> (bool, bool) {
 	return false, false
 }
 
-// a missing file is fine; bad lines are reported and skipped
-config_load :: proc(c: ^Config, path: string) {
+MAX_INCLUDE_DEPTH :: 8
+
+// a missing main file is fine; bad lines are collected and skipped
+config_load :: proc(c: ^Config, path: string, errors: ^[dynamic]string, depth := 0) {
 	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
+	if err != nil {
+		if depth > 0 do append(errors, fmt.tprintf("%s: cannot read this file", path))
+		return
+	}
+	append(&c.sources, strings.clone(path))
 	text := string(data)
 	n := 0
 	for raw in strings.split_lines_iterator(&text) {
@@ -250,16 +343,50 @@ config_load :: proc(c: ^Config, path: string) {
 		if line == "" || line[0] == '#' do continue
 		eq := strings.index_byte(line, '=')
 		if eq < 0 {
-			fmt.eprintfln("votty: %s:%d: expected key = value", path, n)
+			append(errors, fmt.tprintf("%s:%d: expected key = value", path, n))
 			continue
 		}
 		key := strings.trim_space(line[:eq])
 		val := strings.trim_space(line[eq + 1:])
-		if !config_set(c, key, val) do fmt.eprintfln("votty: %s:%d: invalid setting %q", path, n, line)
+		if key == "include" {
+			// relative includes follow the file that names them
+			inc := expand_home(val)
+			if !strings.has_prefix(inc, "/") do inc = fmt.tprintf("%s/%s", path[:max(strings.last_index_byte(path, '/'), 0)], inc)
+			if depth >= MAX_INCLUDE_DEPTH {
+				append(errors, fmt.tprintf("%s:%d: includes nested too deeply", path, n))
+			} else {
+				config_load(c, inc, errors, depth + 1)
+			}
+			continue
+		}
+		if msg := config_set(c, key, val); msg != "" do append(errors, fmt.tprintf("%s:%d: %s", path, n, msg))
 	}
 }
 
-config_set :: proc(c: ^Config, key, val: string) -> bool {
+find_setting :: proc(name: string) -> ^Setting {
+	for &st in SETTINGS do if st.name == name do return &st
+	return nil
+}
+
+// applies one setting; the result explains a rejected one and is empty on success
+config_set :: proc(c: ^Config, key, val: string) -> string {
+	if config_apply(c, key, val) do return ""
+	if st := find_setting(key); st != nil do return fmt.tprintf("bad value %q for %s, expected %s", val, key, st.hint)
+	if strings.has_prefix(key, "bind ") do return fmt.tprintf("bad binding %q = %q", key[5:], val)
+	if strings.has_prefix(key, "color") do return fmt.tprintf("bad %s, expected #rrggbb and color0..color15", key)
+	if strings.has_prefix(key, "env.") do return fmt.tprintf("bad environment variable %q", key[4:])
+	// point at the closest name for a typo
+	best, best_d := "", 4
+	for st in SETTINGS {
+		d := strings.levenshtein_distance(key, st.name, context.temp_allocator)
+		if d < best_d do best, best_d = st.name, d
+	}
+	if best != "" do return fmt.tprintf("unknown setting %q, did you mean %s?", key, best)
+	return fmt.tprintf("unknown setting %q", key)
+}
+
+@(private = "file")
+config_apply :: proc(c: ^Config, key, val: string) -> bool {
 	color :: proc(v: string) -> (u32, bool) {
 		return term.parse_color(v)
 	}
@@ -333,6 +460,72 @@ config_set :: proc(c: ^Config, key, val: string) -> bool {
 		if val != "auto" && val != "x11" && val != "wayland" do return false
 		delete(c.platform)
 		c.platform = strings.clone(val)
+	case key == "theme":
+		apply_theme(c, val) or_return
+		delete(c.theme)
+		c.theme = strings.clone(val)
+	case key == "padding":
+		v, ok := strconv.parse_int(val)
+		if !ok || v < 0 || v > 100 do return false
+		c.padding = v
+	case key == "line_height":
+		v, ok := strconv.parse_f32(val)
+		if !ok || v < 0.5 || v > 3 do return false
+		c.line_height = v
+	case key == "letter_spacing":
+		v, ok := strconv.parse_int(val)
+		if !ok || v < -4 || v > 32 do return false
+		c.letter_spacing = v
+	case key == "selection_color":
+		c.selection = color(val) or_return
+	case key == "copy_on_select":
+		c.copy_on_select = parse_bool(val) or_return
+	case key == "right_click":
+		switch val {
+		case "copy_paste":
+			c.right_click = .Copy_Paste
+		case "paste":
+			c.right_click = .Paste
+		case "none":
+			c.right_click = .None
+		case:
+			return false
+		}
+	case key == "scroll_lines":
+		v, ok := strconv.parse_int(val)
+		if !ok || v < 1 || v > 100 do return false
+		c.scroll_lines = v
+	case key == "word_chars":
+		delete(c.word_chars)
+		c.word_chars = strings.clone(val)
+	case key == "tab_bar":
+		switch val {
+		case "auto":
+			c.tab_bar = .Auto
+		case "always":
+			c.tab_bar = .Always
+		case "never":
+			c.tab_bar = .Never
+		case:
+			return false
+		}
+	case key == "working_directory":
+		delete(c.cwd)
+		c.cwd = strings.clone(expand_home(val))
+	case key == "run_tabs":
+		v, ok := strconv.parse_int(val)
+		if !ok || v < 1 || v > 100 do return false
+		c.run_tabs = v
+	case strings.has_prefix(key, "env."):
+		name := key[4:]
+		if name == "" || strings.contains_any(name, "= \t") do return false
+		prefix := strings.concatenate({name, "="}, context.temp_allocator)
+		for e, i in c.env do if strings.has_prefix(e, prefix) {
+			delete(e)
+			ordered_remove(&c.env, i)
+			break
+		}
+		append(&c.env, strings.concatenate({name, "=", val}))
 	case strings.has_prefix(key, "color"):
 		i, ok := strconv.parse_int(key[5:])
 		if !ok || i < 0 || i > 15 do return false

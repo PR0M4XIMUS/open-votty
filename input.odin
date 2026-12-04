@@ -288,8 +288,8 @@ mouse_px :: proc(app: ^App) -> (x, y: f64) {
 // cell under the mouse, clamped to the pane grid
 mouse_cell :: proc(app: ^App, p: ^Pane) -> (col, row: int) {
 	mx, my := mouse_px(app)
-	col = int((mx - f64(p.x + PAD)) / f64(app.f.cell_w))
-	row = int((my - f64(p.y + PAD)) / f64(app.f.cell_h))
+	col = int((mx - f64(p.x + pad(app))) / f64(app.f.cell_w))
+	row = int((my - f64(p.y + pad(app))) / f64(app.f.cell_h))
 	return clamp(col, 0, p.vt.cols - 1), clamp(row, 0, p.vt.rows - 1)
 }
 
@@ -372,16 +372,17 @@ on_mouse_button :: proc "c" (w: glfw.WindowHandle, button, action, mods: i32) {
 			p.sel.anchor = pos
 			p.sel.dragging = true
 			p.sel.active = p.sel.mode != .Char
-			extend_selection(p, pos)
+			extend_selection(app, p, pos)
 		} else {
 			p.sel.dragging = false
+			if app.cfg.copy_on_select do copy_selection(app, p)
 		}
 	case 1:
 		if action == glfw.PRESS do paste(app, p)
 	case 2:
 		// right click copies a selection, or pastes when there is none
-		if action != glfw.PRESS do break
-		if p.sel.active {
+		if action != glfw.PRESS || app.cfg.right_click == .None do break
+		if p.sel.active && app.cfg.right_click == .Copy_Paste {
 			copy_selection(app, p)
 			p.sel.active = false
 		} else {
@@ -391,15 +392,15 @@ on_mouse_button :: proc "c" (w: glfw.WindowHandle, button, action, mods: i32) {
 	app.dirty = true
 }
 
-extend_selection :: proc(p: ^Pane, pos: term.Pos) {
+extend_selection :: proc(app: ^App, p: ^Pane, pos: term.Pos) {
 	s := &p.sel
 	a, b := term.ordered(s.anchor, pos)
 	switch s.mode {
 	case .Char:
 		if pos != s.anchor do s.active = true
 	case .Word:
-		a, _ = term.word_bounds(p.vt, a)
-		_, b = term.word_bounds(p.vt, b)
+		a, _ = term.word_bounds(p.vt, a, app.cfg.word_chars)
+		_, b = term.word_bounds(p.vt, b, app.cfg.word_chars)
 	case .Line:
 		a, _ = term.line_bounds(p.vt, a)
 		_, b = term.line_bounds(p.vt, b)
@@ -446,7 +447,7 @@ on_cursor_pos :: proc "c" (w: glfw.WindowHandle, x, y: f64) {
 		// drag past the edges scrolls the view
 		if my < f64(p.y) do term.scroll_view(t, 1)
 		if my > f64(p.y + p.h) do term.scroll_view(t, -1)
-		extend_selection(p, {t.hist.total - t.view + row, col})
+		extend_selection(app, p, {t.hist.total - t.view + row, col})
 		app.dirty = true
 	}
 }
@@ -471,9 +472,9 @@ on_scroll :: proc "c" (w: glfw.WindowHandle, dx, dy: f64) {
 		for _ in 0 ..< abs(notches) do term.encode_mouse(t, .Press, 4 if notches > 0 else 5, col, row, app.mods, &out)
 	} else if t.scr == &t.alt {
 		// alternate scroll: wheel becomes cursor keys in full screen apps
-		for _ in 0 ..< abs(notches) * 3 do term.encode_key(t, .Up if notches > 0 else .Down, {}, &out)
+		for _ in 0 ..< abs(notches) * app.cfg.scroll_lines do term.encode_key(t, .Up if notches > 0 else .Down, {}, &out)
 	} else {
-		term.scroll_view(t, notches * 3)
+		term.scroll_view(t, notches * app.cfg.scroll_lines)
 		app.dirty = true
 	}
 	if len(out) > 0 do term.pty_write(p.pty, out[:])

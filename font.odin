@@ -64,6 +64,8 @@ COLOR_BIT :: u32(1) << 31
 
 Fonts :: struct {
 	family:     string,
+	line_height:    f32,
+	letter_spacing: int,
 	size:       f32, // points
 	px:         f32,
 	faces:      [Style]^Face,
@@ -234,9 +236,11 @@ fonts_set_size :: proc(f: ^Fonts, size: f32, dpi_scale: f32) {
 	stbtt.GetFontVMetrics(&reg.info, &asc, &desc, &gap)
 	adv, lsb: c.int
 	stbtt.GetGlyphHMetrics(&reg.info, stbtt.FindGlyphIndex(&reg.info, 'M'), &adv, &lsb)
-	f.cell_w = max(int(math.round(f32(adv) * scale)), 1)
-	f.cell_h = max(int(math.ceil(f32(asc - desc + gap) * scale)), 1)
-	f.baseline = int(math.round(f32(asc) * scale + f32(gap) * scale / 2))
+	f.cell_w = max(int(math.round(f32(adv) * scale)) + f.letter_spacing, 1)
+	natural := f32(asc - desc + gap) * scale
+	f.cell_h = max(int(math.ceil(natural * max(f.line_height, 0.5))), 1)
+	// extra line height is shared above and below the glyphs
+	f.baseline = int(math.round(f32(asc) * scale + f32(gap) * scale / 2 + (f32(f.cell_h) - natural) / 2))
 	f.thickness = max(int(math.round(f.px / 14)), 1)
 	f.underline = min(f.baseline + f.thickness + 1, f.cell_h - f.thickness)
 	atlas_reset(f)
