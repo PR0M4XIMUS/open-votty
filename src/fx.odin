@@ -1,5 +1,6 @@
 package main
 
+import "gfx"
 import "core:math"
 import "core:strings"
 import "core:time"
@@ -313,11 +314,11 @@ cam_step :: proc(app: ^App) -> bool {
 }
 
 // a one pixel frame, the way a TUI draws a box
-box :: proc(r: ^Renderer, x, y, w, h: f32, color: u32, t: f32 = 1) {
-	push_rect(r, x, y, w, t, color)
-	push_rect(r, x, y + h - t, w, t, color)
-	push_rect(r, x, y + t, t, h - 2 * t, color)
-	push_rect(r, x + w - t, y + t, t, h - 2 * t, color)
+box :: proc(r: ^gfx.Renderer, x, y, w, h: f32, color: u32, t: f32 = 1) {
+	gfx.push_rect(r, x, y, w, t, color)
+	gfx.push_rect(r, x, y + h - t, w, t, color)
+	gfx.push_rect(r, x, y + t, t, h - 2 * t, color)
+	gfx.push_rect(r, x + w - t, y + t, t, h - 2 * t, color)
 }
 
 SPINNER :: [?]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

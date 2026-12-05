@@ -1,5 +1,7 @@
 package main
 
+import "gfx"
+import "git"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strconv"
@@ -41,7 +43,7 @@ Workspace :: struct {
 	history:   [dynamic]Cmd_Record,
 	ask:       Question,
 	watch:     Watch,
-	diff:      Diff_Stat,
+	diff:      git.Diff_Stat,
 	diff_ok:   bool,
 	diff_at:   time.Tick,
 	tags:      [dynamic]string,
@@ -671,9 +673,9 @@ draw_tab_bar :: proc(app: ^App) {
 	h := f32(bar_height(app))
 	ws := cur_space(app)
 	acc := accent(u, ws.id)
-	push_rect(r, 0, 0, f32(fw), h, pack(u.head, 1))
-	push_rect(r, 0, h - 1, f32(fw), 1, pack(u.line, 1))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, 0, 0, f32(fw), h, gfx.pack(u.head, 1))
+	gfx.push_rect(r, 0, h - 1, f32(fw), 1, gfx.pack(u.line, 1))
+	gfx.flush_rects(r, .Solid)
 	labels := make([dynamic]string, context.temp_allocator)
 	for t, i in ws.tabs {
 		title := "shell"
@@ -685,12 +687,12 @@ draw_tab_bar :: proc(app: ^App) {
 	d := f32(f.cell_h) * 0.42
 	gap := d * 1.25
 	name := string(ws.name[:])
-	right := f32(text_width(f, name)) + 16 + f32(len(app.spaces)) * (d + gap)
+	right := f32(gfx.text_width(f, name)) + 16 + f32(len(app.spaces)) * (d + gap)
 	sx := f32(fw) - right
 	x: f32 = 0
 	for l, i in labels {
-		w := f32(text_width(f, l))
-		if i == ws.cur do push_rect(r, x, 0, w, h, pack(acc, 1))
+		w := f32(gfx.text_width(f, l))
+		if i == ws.cur do gfx.push_rect(r, x, 0, w, h, gfx.pack(acc, 1))
 		append(&app.tab_hits, Tab_Hit{x, x + w, i})
 		x += w + 1
 	}
@@ -702,19 +704,19 @@ draw_tab_bar :: proc(app: ^App) {
 		if sp.fx.seen == .Idle do c = u.faint
 		if sp.attention && app.blink_on do c = u.yellow
 		if ping := f32(now - sp.fx.ping); ping >= 0 && ping < 0.3 do c = accent(u, sp.id)
-		push_rect(r, cx - d / 2, cy - d / 2, d, d, pack(c, 1))
-		if sp == ws do push_rect(r, cx - d / 2, cy + d / 2 + 2, d, 2, pack(acc, 1))
+		gfx.push_rect(r, cx - d / 2, cy - d / 2, d, d, gfx.pack(c, 1))
+		if sp == ws do gfx.push_rect(r, cx - d / 2, cy + d / 2 + 2, d, 2, gfx.pack(acc, 1))
 		append(&app.dot_hits, Tab_Hit{dx - gap / 2, dx + d + gap / 2, i})
 		dx += d + gap
 	}
-	flush_rects(r, .Solid)
+	gfx.flush_rects(r, .Solid)
 	x = 0
 	for l, i in labels {
-		color := pack(u.bg, 1) if i == ws.cur else pack(u.dim, 1)
-		x = draw_text(r, f, x, 2, l, color, sx) + 1
+		color := gfx.pack(u.bg, 1) if i == ws.cur else gfx.pack(u.dim, 1)
+		x = gfx.draw_text(r, f, x, 2, l, color, sx) + 1
 	}
-	draw_text(r, f, dx + 6, 2, name, pack(acc, 1))
-	flush_glyphs(r, f)
+	gfx.draw_text(r, f, dx + 6, 2, name, gfx.pack(acc, 1))
+	gfx.flush_glyphs(r, f)
 }
 
 draw_borders :: proc(app: ^App) {
@@ -723,19 +725,19 @@ draw_borders :: proc(app: ^App) {
 	nodes := tab_panes(t)
 	if len(nodes) < 2 do return
 	r := &app.r
-	no_clip(r)
+	gfx.no_clip(r)
 	for n in nodes {
 		if n == t.focus do continue
-		push_rect(r, f32(n.x), f32(n.y), f32(n.w), f32(n.h), pack(0x000000, 0.18))
+		gfx.push_rect(r, f32(n.x), f32(n.y), f32(n.w), f32(n.h), gfx.pack(0x000000, 0.18))
 	}
 	// gaps between panes double as dividers
 	f := t.focus
-	c := pack(accent(ui(app), cur_space(app).id), 1)
-	push_rect(r, f32(f.x), f32(f.y), f32(f.w), 1, c)
-	push_rect(r, f32(f.x), f32(f.y + f.h - 1), f32(f.w), 1, c)
-	push_rect(r, f32(f.x), f32(f.y), 1, f32(f.h), c)
-	push_rect(r, f32(f.x + f.w - 1), f32(f.y), 1, f32(f.h), c)
-	flush_rects(r, .Solid)
+	c := gfx.pack(accent(ui(app), cur_space(app).id), 1)
+	gfx.push_rect(r, f32(f.x), f32(f.y), f32(f.w), 1, c)
+	gfx.push_rect(r, f32(f.x), f32(f.y + f.h - 1), f32(f.w), 1, c)
+	gfx.push_rect(r, f32(f.x), f32(f.y), 1, f32(f.h), c)
+	gfx.push_rect(r, f32(f.x + f.w - 1), f32(f.y), 1, f32(f.h), c)
+	gfx.flush_rects(r, .Solid)
 }
 
 // the split whose divider is under x, y; the gap is widened a little to be grabbable
@@ -776,7 +778,7 @@ refresh_diffs :: proc(app: ^App) {
 	oldest.diff_at = time.tick_now()
 	t := oldest.tabs[oldest.cur]
 	if t == nil || t.focus == nil || t.focus.pane.exited do return
-	st, ok := diff_stat(term.pty_cwd(t.focus.pane.pty, context.temp_allocator))
+	st, ok := git.diff_stat(term.pty_cwd(t.focus.pane.pty, context.temp_allocator))
 	if ok != oldest.diff_ok || st != oldest.diff do app.dirty = true
 	oldest.diff, oldest.diff_ok = st, ok
 }
@@ -786,9 +788,9 @@ open_review :: proc(app: ^App, ws: ^Workspace, base: string) -> (^Workspace, str
 	t := ws.tabs[ws.cur]
 	if t == nil || t.focus == nil do return nil, "node has no pane"
 	dir := term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
-	if git_branch(dir) == "" do return nil, "not in a git repository"
-	b := base if base != "" else default_base(dir)
-	from := merge_base(dir, b)
+	if git.git_branch(dir) == "" do return nil, "not in a git repository"
+	b := base if base != "" else git.default_base(dir)
+	from := git.merge_base(dir, b)
 	cmd := []string{"git", "-C", dir, "-c", "color.ui=always", "diff", from}
 	rv := new_workspace(app, dir, cmd, fmt.tprintf("review %s", string(ws.name[:])), false)
 	if rv == nil do return nil, "cannot open the review node"

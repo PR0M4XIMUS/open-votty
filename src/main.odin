@@ -1,5 +1,7 @@
 package main
 
+import "config"
+import "gfx"
 import "base:runtime"
 import "core:fmt"
 @(require) import "core:mem"
@@ -18,7 +20,7 @@ pad :: proc(app: ^App) -> int {return int(f32(app.cfg.padding) * app.scale)}
 Pane :: struct {
 	vt:     ^term.Term,
 	pty:    ^term.Pty,
-	gpu:    Pane_Gpu,
+	gpu:    gfx.Pane_Gpu,
 	buf:    [dynamic]u8,
 	x, y:   int,
 	w, h:   int,
@@ -62,8 +64,8 @@ App :: struct {
 	agent_bin:   string, // the claude and codex wrappers, first on every pane's PATH
 	ctx:         runtime.Context,
 	win:         glfw.WindowHandle,
-	r:           Renderer,
-	f:           Fonts,
+	r:           gfx.Renderer,
+	f:           gfx.Fonts,
 	spaces:      [dynamic]^Workspace,
 	next_id:     int,
 	ov:          Overview,
@@ -109,7 +111,7 @@ App :: struct {
 	frame_time:  time.Duration,
 	last_frame:  time.Tick,
 	command:     []string,
-	cfg:         Config,
+	cfg:         config.Config,
 	images:      term.Image_Budget,
 	focused:     bool,
 	clicks:      int,
@@ -121,7 +123,7 @@ App :: struct {
 	mouse_y:     f64,
 }
 
-theme_of :: proc(c: ^Config) -> (th: term.Theme) {
+theme_of :: proc(c: ^config.Config) -> (th: term.Theme) {
 	term.default_palette(&th.palette)
 	for i in 0 ..< 16 do if c.palette_set[i] do th.palette[i] = c.palette[i]
 	th.fg = c.fg
@@ -189,11 +191,11 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 
 pane_close :: proc(app: ^App, p: ^Pane) {
 	for img in p.vt.gfx.images do append(&p.vt.gfx.dropped, img.serial)
-	release_textures(&app.r, &p.vt.gfx)
+	gfx.release_textures(&app.r, &p.vt.gfx)
 	term.pty_close(p.pty)
 	term.destroy_term(p.vt)
 	run_detach(p)
-	pane_gpu_free(&p.gpu)
+	gfx.pane_gpu_free(&p.gpu)
 	for a in p.argv do delete(a)
 	delete(p.argv)
 	term.search_free(&p.search)
@@ -351,17 +353,17 @@ draw_pane :: proc(app: ^App, p: ^Pane, focused: bool) {
 	r := &app.r
 	f := &app.f
 	t := p.vt
-	sync_pane(r, &p.gpu, f, t)
+	gfx.sync_pane(r, &p.gpu, f, t)
 	ox, oy := p.x + pad(app), p.y + pad(app)
-	clip(r, p.x, p.y, p.w, p.h)
-	push_rect(r, f32(p.x), f32(p.y), f32(p.w), f32(p.h), pack(t.bg, r.opacity))
-	flush_rects(r, .Solid, replace = true)
-	draw_grid(r, &p.gpu, f, ox, oy, 0)
-	draw_images(r, f, t, ox, oy, true)
+	gfx.clip(r, p.x, p.y, p.w, p.h)
+	gfx.push_rect(r, f32(p.x), f32(p.y), f32(p.w), f32(p.h), gfx.pack(t.bg, r.opacity))
+	gfx.flush_rects(r, .Solid, replace = true)
+	gfx.draw_grid(r, &p.gpu, f, ox, oy, 0)
+	gfx.draw_images(r, f, t, ox, oy, true)
 	draw_selection(app, p, ox, oy)
 	if p.searching do draw_matches(app, p, ox, oy)
-	draw_grid(r, &p.gpu, f, ox, oy, 1)
-	draw_images(r, f, t, ox, oy, false)
+	gfx.draw_grid(r, &p.gpu, f, ox, oy, 1)
+	gfx.draw_images(r, f, t, ox, oy, false)
 	if app.hover.pane == p do draw_link_underline(app, p, ox, oy)
 	draw_cursor(app, p, ox, oy, focused)
 	if p.searching do draw_search_bar(app, p)
@@ -376,10 +378,10 @@ draw_matches :: proc(app: ^App, p: ^Pane, ox, oy: int) {
 	cur := p.search.current
 	for m in ms {
 		is_cur := p.search.found && m == cur
-		color := pack(0xe0a030, 0.9) if is_cur else pack(0x807020, 0.6)
+		color := gfx.pack(0xe0a030, 0.9) if is_cur else gfx.pack(0x807020, 0.6)
 		highlight(app, p, ox, oy, {m.line, m.col}, {m.end_line, m.end_col}, color)
 	}
-	flush_rects(&app.r, .Solid)
+	gfx.flush_rects(&app.r, .Solid)
 }
 
 draw_search_bar :: proc(app: ^App, p: ^Pane) {
@@ -392,17 +394,17 @@ draw_search_bar :: proc(app: ^App, p: ^Pane) {
 	mode := "Aa" if s.case_sensitive else "aa"
 	label := "find: "
 	right := fmt.tprintf("%s  [%s alt+c]  enter/shift+enter  esc", status, mode)
-	rx := f32(p.x + p.w - 4 - text_width(f, right))
-	qx := f32(p.x + 4 + text_width(f, label))
-	qw := min(f32(text_width(f, string(p.query[:]))), max(rx - f32(f.cell_w) - qx, 0))
-	push_rect(r, f32(p.x), y, f32(p.w), f32(h), pack(0x30343c, 1))
-	push_rect(r, f32(p.x), y, f32(p.w), 1, pack(0x5577aa, 1))
-	push_rect(r, qx + qw, y + 1, 2, f32(f.cell_h), pack(0xffffff, 1))
-	flush_rects(r, .Solid)
-	draw_text(r, f, f32(p.x + 4), y + 1, label, pack(0x8899aa, 1))
-	draw_text(r, f, qx, y + 1, string(p.query[:]), pack(0xffffff, 1), rx - f32(f.cell_w))
-	draw_text(r, f, rx, y + 1, right, pack(0x8899aa, 1))
-	flush_glyphs(r, f)
+	rx := f32(p.x + p.w - 4 - gfx.text_width(f, right))
+	qx := f32(p.x + 4 + gfx.text_width(f, label))
+	qw := min(f32(gfx.text_width(f, string(p.query[:]))), max(rx - f32(f.cell_w) - qx, 0))
+	gfx.push_rect(r, f32(p.x), y, f32(p.w), f32(h), gfx.pack(0x30343c, 1))
+	gfx.push_rect(r, f32(p.x), y, f32(p.w), 1, gfx.pack(0x5577aa, 1))
+	gfx.push_rect(r, qx + qw, y + 1, 2, f32(f.cell_h), gfx.pack(0xffffff, 1))
+	gfx.flush_rects(r, .Solid)
+	gfx.draw_text(r, f, f32(p.x + 4), y + 1, label, gfx.pack(0x8899aa, 1))
+	gfx.draw_text(r, f, qx, y + 1, string(p.query[:]), gfx.pack(0xffffff, 1), rx - f32(f.cell_w))
+	gfx.draw_text(r, f, rx, y + 1, right, gfx.pack(0x8899aa, 1))
+	gfx.flush_glyphs(r, f)
 }
 
 // advances a running search and brings its match into view
@@ -431,7 +433,7 @@ highlight :: proc(app: ^App, p: ^Pane, ox, oy: int, a, b: term.Pos, color: u32) 
 		x1 := b.col if l == b.line else t.cols - 1
 		if x1 < x0 do continue
 		y := l - top
-		push_rect(&app.r, f32(ox + x0 * f.cell_w), f32(oy + y * f.cell_h), f32((x1 - x0 + 1) * f.cell_w), f32(f.cell_h), color)
+		gfx.push_rect(&app.r, f32(ox + x0 * f.cell_w), f32(oy + y * f.cell_h), f32((x1 - x0 + 1) * f.cell_w), f32(f.cell_h), color)
 	}
 }
 
@@ -444,16 +446,16 @@ draw_link_underline :: proc(app: ^App, p: ^Pane, ox, oy: int) {
 		x0 := a.col if l == a.line else 0
 		x1 := b.col if l == b.line else t.cols - 1
 		y := oy + (l - top) * f.cell_h + f.underline
-		push_rect(&app.r, f32(ox + x0 * f.cell_w), f32(y), f32((x1 - x0 + 1) * f.cell_w), f32(f.thickness), pack(0x6ab0f3, 1))
+		gfx.push_rect(&app.r, f32(ox + x0 * f.cell_w), f32(y), f32((x1 - x0 + 1) * f.cell_w), f32(f.thickness), gfx.pack(0x6ab0f3, 1))
 	}
-	flush_rects(&app.r, .Solid)
+	gfx.flush_rects(&app.r, .Solid)
 }
 
 draw_selection :: proc(app: ^App, p: ^Pane, ox, oy: int) {
 	if !p.sel.active do return
 	a, b := term.ordered(p.sel.a, p.sel.b)
-	highlight(app, p, ox, oy, a, b, pack(app.cfg.selection, 0.6))
-	flush_rects(&app.r, .Solid)
+	highlight(app, p, ox, oy, a, b, gfx.pack(app.cfg.selection, 0.6))
+	gfx.flush_rects(&app.r, .Solid)
 }
 
 draw_cursor :: proc(app: ^App, p: ^Pane, ox, oy: int, focused: bool) {
@@ -472,31 +474,31 @@ draw_cursor :: proc(app: ^App, p: ^Pane, ox, oy: int, focused: bool) {
 	wide := .Wide in c.attrs
 	cw := f32(f.cell_w * (2 if wide else 1))
 	px, py := f32(ox + x * f.cell_w), f32(oy + t.cur.y * f.cell_h)
-	col := pack(t.cursor_color, 1)
+	col := gfx.pack(t.cursor_color, 1)
 	th := f32(max(f.thickness, 1))
 	if !focused {
-		push_rect(&app.r, px, py, cw, th, col)
-		push_rect(&app.r, px, py + f32(f.cell_h) - th, cw, th, col)
-		push_rect(&app.r, px, py, th, f32(f.cell_h), col)
-		push_rect(&app.r, px + cw - th, py, th, f32(f.cell_h), col)
-		flush_rects(r, .Solid)
+		gfx.push_rect(&app.r, px, py, cw, th, col)
+		gfx.push_rect(&app.r, px, py + f32(f.cell_h) - th, cw, th, col)
+		gfx.push_rect(&app.r, px, py, th, f32(f.cell_h), col)
+		gfx.push_rect(&app.r, px + cw - th, py, th, f32(f.cell_h), col)
+		gfx.flush_rects(r, .Solid)
 		return
 	}
 	switch t.shape {
 	case .Block:
-		push_rect(r, px, py, cw, f32(f.cell_h), col)
-		flush_rects(r, .Solid)
-		style := Style(int(.Bold in c.attrs) | int(.Italic in c.attrs) << 1)
-		slot := glyph_slot(f, c.ch, style, wide)
-		_, bg := cell_colors(r, t, c)
-		push_glyph(r, f, px, py, slot, wide, bg | 0xff000000)
-		flush_glyphs(r, f)
+		gfx.push_rect(r, px, py, cw, f32(f.cell_h), col)
+		gfx.flush_rects(r, .Solid)
+		style := gfx.Style(int(.Bold in c.attrs) | int(.Italic in c.attrs) << 1)
+		slot := gfx.glyph_slot(f, c.ch, style, wide)
+		_, bg := gfx.cell_colors(r, t, c)
+		gfx.push_glyph(r, f, px, py, slot, wide, bg | 0xff000000)
+		gfx.flush_glyphs(r, f)
 	case .Underline:
-		push_rect(r, px, py + f32(f.cell_h) - 2 * th, cw, 2 * th, col)
-		flush_rects(r, .Solid)
+		gfx.push_rect(r, px, py + f32(f.cell_h) - 2 * th, cw, 2 * th, col)
+		gfx.flush_rects(r, .Solid)
 	case .Bar:
-		push_rect(r, px, py, 2 * th, f32(f.cell_h), col)
-		flush_rects(r, .Solid)
+		gfx.push_rect(r, px, py, 2 * th, f32(f.cell_h), col)
+		gfx.flush_rects(r, .Solid)
 	}
 }
 
@@ -521,24 +523,24 @@ render :: proc(app: ^App) {
 		draw_toast(app, int(w))
 		draw_palette(app, int(w), int(h))
 		if app.shot != "" do take_shot(app, int(w), int(h))
-		end_frame(&app.r)
+		gfx.end_frame(&app.r)
 		glfw.SwapBuffers(app.win)
 		app.dirty = moving
 		app.last_frame = time.tick_now()
 		return
 	}
-	begin_frame(&app.r, int(w), int(h), bg)
+	gfx.begin_frame(&app.r, int(w), int(h), bg)
 	if t := cur_tab(app); t != nil {
 		for n in tab_panes(t) do draw_pane(app, n.pane, app.focused && n == t.focus)
 	}
 	draw_borders(app)
-	no_clip(&app.r)
+	gfx.no_clip(&app.r)
 	draw_tab_bar(app)
 	draw_toast(app, int(w))
 	if ws := cur_space(app); ws != nil && ws.ask.serial != 0 do draw_ask_banner(app, ws, int(w))
 	draw_palette(app, int(w), int(h))
 	if app.shot != "" do take_shot(app, int(w), int(h))
-	end_frame(&app.r)
+	gfx.end_frame(&app.r)
 	el := time.tick_since(start)
 	app.r.stats.cpu += el
 	app.r.stats.worst = max(app.r.stats.worst, el)
@@ -553,13 +555,13 @@ draw_ask_banner :: proc(app: ^App, ws: ^Workspace, w: int) {
 	u := ui(app)
 	bh := f32(f.cell_h + 8)
 	y := f32(bar_height(app))
-	push_rect(r, 0, y, f32(w), bh, pack(mix(u.bg, u.yellow, 0.16), 0.97))
-	push_rect(r, 0, y + bh - 2, f32(w), 2, pack(u.yellow, 1))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, 0, y, f32(w), bh, gfx.pack(mix(u.bg, u.yellow, 0.16), 0.97))
+	gfx.push_rect(r, 0, y + bh - 2, f32(w), 2, gfx.pack(u.yellow, 1))
+	gfx.flush_rects(r, .Solid)
 	opts := strings.join(ws.ask.options[:], " / ", context.temp_allocator)
 	text := fmt.tprintf("? %s   %s   answer in the overview: ctrl+shift+space", string(ws.ask.text[:]), opts)
-	draw_text(r, f, 8, y + 4, text, pack(u.yellow, 1), f32(w - 4))
-	flush_glyphs(r, f)
+	gfx.draw_text(r, f, 8, y + 4, text, gfx.pack(u.yellow, 1), f32(w - 4))
+	gfx.flush_glyphs(r, f)
 }
 
 usage :: proc() {
@@ -590,7 +592,7 @@ main :: proc() {
 	if len(args) > 0 && args[0] == "ctl" do os.exit(ctl_client(args[1:]))
 	if len(args) > 0 && args[0] == "run" do os.exit(run_client(args[1:]))
 	if len(args) > 0 && args[0] == "mcp" do os.exit(mcp_main())
-	app.cfg_file = strings.clone(config_path())
+	app.cfg_file = strings.clone(config.config_path())
 	defer {
 		delete(app.cfg_file)
 		for o in app.overrides do delete(o)
@@ -618,7 +620,7 @@ main :: proc() {
 	}
 	load_errors := make([dynamic]string, context.temp_allocator)
 	app.cfg = config_build(app, &load_errors)
-	defer config_destroy(&app.cfg)
+	defer config.config_destroy(&app.cfg)
 	app.cfg_sig = config_signature(app)
 	for e in load_errors do fmt.eprintln("votty:", e)
 	defer term.budget_destroy(&app.images)
@@ -662,20 +664,20 @@ main :: proc() {
 
 	major := glfw.GetWindowAttrib(app.win, glfw.CONTEXT_VERSION_MAJOR)
 	minor := glfw.GetWindowAttrib(app.win, glfw.CONTEXT_VERSION_MINOR)
-	if !renderer_init(&app.r, app.cfg.persistent && major * 10 + minor >= 44) {
+	if !gfx.renderer_init(&app.r, app.cfg.persistent && major * 10 + minor >= 44) {
 		os.exit(1)
 	}
-	defer renderer_destroy(&app.r)
+	defer gfx.renderer_destroy(&app.r)
 	app.r.opacity = app.cfg.opacity
 	app.r.bold_bright = app.cfg.bold_bright
 
 	app.scale = window_scale(app.win)
 	app.f.line_height, app.f.letter_spacing = app.cfg.line_height, app.cfg.letter_spacing
-	if !fonts_init(&app.f, app.cfg.font, app.cfg.font_size, app.scale, app.cfg.font_weight) {
+	if !gfx.fonts_init(&app.f, app.cfg.font, app.cfg.font_size, app.scale, app.cfg.font_weight) {
 		fmt.eprintln("votty: no usable font found")
 		os.exit(1)
 	}
-	defer fonts_destroy(&app.f)
+	defer gfx.fonts_destroy(&app.f)
 
 	// size the window from the configured grid; glfw scales window coordinates itself
 	ww, _ := glfw.GetWindowSize(app.win)
@@ -770,7 +772,7 @@ main :: proc() {
 			}
 			pane_search_tick(app, p)
 			// evictions can hit panes that are not on screen
-			release_textures(&app.r, &p.vt.gfx)
+			gfx.release_textures(&app.r, &p.vt.gfx)
 		}
 		ctl_process(app)
 		if time.tick_since(app.watch_at) >= time.Second {
@@ -783,5 +785,5 @@ main :: proc() {
 		if app.dirty && !syncing(app) && time.tick_since(app.last_frame) >= app.frame_time do render(app)
 		free_all(context.temp_allocator)
 	}
-	if app.cfg.stats do print_stats(&app.r)
+	if app.cfg.stats do gfx.print_stats(&app.r)
 }

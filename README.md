@@ -8,6 +8,7 @@
 
 [![Release](https://github.com/tuna4ll/votty/actions/workflows/release.yml/badge.svg)](https://github.com/tuna4ll/votty/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/tuna4ll/votty)](https://github.com/tuna4ll/votty/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 </div>
 
@@ -46,3 +47,7 @@ use it: Claude Code through a plugin with a skill and hooks, Codex through MCP t
 
 Scripts can drive it too: `votty ctl help` lists every command. Settings live in
 `~/.config/votty/config` and reload live; `votty ctl config init` writes a commented one.
+
+## Licence
+
+GPL-3.0. See [LICENSE](LICENSE).

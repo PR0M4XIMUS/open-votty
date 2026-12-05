@@ -1,8 +1,8 @@
-package main
+package gfx
 
 import "core:fmt"
 import "core:time"
-import "term"
+import "../term"
 import gl "vendor:OpenGL"
 
 GRID_VS :: `#version 330 core

@@ -1,4 +1,4 @@
-package main
+package gfx
 
 import "core:c"
 import stbi "vendor:stb/image"

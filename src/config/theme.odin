@@ -1,9 +1,9 @@
-package main
+package config
 
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "term"
+import "../term"
 
 Builtin_Theme :: struct {
 	name:              string,

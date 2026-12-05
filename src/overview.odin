@@ -1,5 +1,8 @@
 package main
 
+import "config"
+import "gfx"
+import "git"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -19,7 +22,7 @@ Overview :: struct {
 	sel:       ^Workspace,
 	pan:       [2]f32, // framebuffer pixels
 	zoom:      f32,
-	target:    Target,
+	target:    gfx.Target,
 	drag:      enum u8 {
 		None,
 		Node,
@@ -58,7 +61,7 @@ Overview :: struct {
 }
 
 overview_free :: proc(app: ^App) {
-	target_free(&app.ov.target)
+	gfx.target_free(&app.ov.target)
 	delete(app.ov.edit)
 }
 
@@ -287,7 +290,7 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		ov.link.active = false
 		return
 	}
-	action := lookup_binding(&app.cfg, key, m)
+	action := config.lookup_binding(&app.cfg, key, m)
 	if ov.timeline && (key == glfw.KEY_ESCAPE || key == glfw.KEY_T) {
 		ov.timeline = false
 		return
@@ -367,7 +370,7 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		if sel == nil do return
 		t := sel.tabs[sel.cur]
 		if t == nil || t.focus == nil do return
-		dir, err := make_worktree(term.pty_cwd(t.focus.pane.pty, context.temp_allocator), "")
+		dir, err := git.make_worktree(term.pty_cwd(t.focus.pane.pty, context.temp_allocator), "")
 		if err != "" {
 			set_note(sel, err)
 			return
@@ -664,18 +667,18 @@ snapshot_node :: proc(app: ^App, ws: ^Workspace, path: string) -> string {
 	fw, fh := glfw.GetFramebufferSize(app.win)
 	w, h := int(fw), int(fh)
 	r := &app.r
-	wait_gpu(r)
+	gfx.wait_gpu(r)
 	tx, ty, tw, th := tab_area(app)
 	layout_node(app, t.root, tx, ty, tw, th)
 	bg := t.focus.pane.vt.bg if t.focus != nil else app.cfg.bg
-	target_begin(r, &app.ov.target, w, h, bg)
+	gfx.target_begin(r, &app.ov.target, w, h, bg)
 	r.opacity = 1
 	for n in tab_panes(t) do draw_pane(app, n.pane, false)
 	r.opacity = app.cfg.opacity
 	pixels := make([]u8, w * h * 4, context.temp_allocator)
 	gl.PixelStorei(gl.PACK_ALIGNMENT, 1)
 	gl.ReadPixels(0, 0, i32(w), i32(h), gl.RGBA, gl.UNSIGNED_BYTE, raw_data(pixels))
-	target_end(r, &app.ov.target, w, h)
+	gfx.target_end(r, &app.ov.target, w, h)
 	r.fence = gl.FenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
 	if cur := cur_space(app); cur != nil do layout(app)
 	app.dirty = true

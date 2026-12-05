@@ -1,5 +1,6 @@
 package main
 
+import "gfx"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -214,8 +215,8 @@ draw_palette :: proc(app: ^App, w, h: int) {
 	u := ui(app)
 	e := ease_out(f32((fx_now() - p.t0) / 0.18)) if animate(app) else 1
 	if e < 1 do app.dirty = true
-	push_rect(r, 0, 0, f32(w), f32(h), pack(0x000000, 0.35 * e))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, 0, 0, f32(w), f32(h), gfx.pack(0x000000, 0.35 * e))
+	gfx.flush_rects(r, .Solid)
 	list := items(app)
 	p.sel = clamp(p.sel, 0, max(len(list) - 1, 0))
 	rows := min(len(list), 10)
@@ -224,35 +225,35 @@ draw_palette :: proc(app: ^App, w, h: int) {
 	ph := lh * f32(rows) + lh + 26
 	px := (f32(w) - pw) / 2
 	py := f32(h) * 0.16 - 8 * (1 - e)
-	push_rect(r, px, py, pw, ph, pack(u.card, e))
-	push_rect(r, px + 1, py + lh + 12, pw - 2, 1, pack(u.line, e))
-	box(r, px, py, pw, ph, pack(u.cyan, e))
+	gfx.push_rect(r, px, py, pw, ph, gfx.pack(u.card, e))
+	gfx.push_rect(r, px + 1, py + lh + 12, pw - 2, 1, gfx.pack(u.line, e))
+	box(r, px, py, pw, ph, gfx.pack(u.cyan, e))
 	first := max(p.sel - rows + 1, 0)
 	for i in 0 ..< rows {
 		if first + i != p.sel do continue
-		push_rect(r, px + 1, py + lh + 18 + lh * f32(i), pw - 2, lh, pack(list[first + i].color, e))
+		gfx.push_rect(r, px + 1, py + lh + 18 + lh * f32(i), pw - 2, lh, gfx.pack(list[first + i].color, e))
 	}
-	flush_rects(r, .Solid)
+	gfx.flush_rects(r, .Solid)
 	q := string(p.query[:])
-	nx := draw_text(r, f, px + 22, py + 15, "›", pack(u.cyan, e))
+	nx := gfx.draw_text(r, f, px + 22, py + 15, "›", gfx.pack(u.cyan, e))
 	if q == "" {
-		draw_text(r, f, nx + f32(f.cell_w), py + 15, "go to a node, run an action, add a task, or > ctl command", pack(u.faint, e), px + pw - 20)
+		gfx.draw_text(r, f, nx + f32(f.cell_w), py + 15, "go to a node, run an action, add a task, or > ctl command", gfx.pack(u.faint, e), px + pw - 20)
 	} else {
-		cx := draw_text(r, f, nx + f32(f.cell_w), py + 15, q, pack(u.fg, e), px + pw - 20)
+		cx := gfx.draw_text(r, f, nx + f32(f.cell_w), py + 15, q, gfx.pack(u.fg, e), px + pw - 20)
 		if app.blink_on {
-			push_rect(r, cx + 1, py + 15, f32(f.cell_w), f32(f.cell_h), pack(u.fg, 0.8 * e))
-			flush_rects(r, .Solid)
+			gfx.push_rect(r, cx + 1, py + 15, f32(f.cell_w), f32(f.cell_h), gfx.pack(u.fg, 0.8 * e))
+			gfx.flush_rects(r, .Solid)
 		}
 	}
 	for i in 0 ..< rows {
 		it := list[first + i]
 		y := py + lh + 18 + lh * f32(i) + 5
-		hx := px + pw - 24 - f32(text_width(f, it.hint))
+		hx := px + pw - 24 - f32(gfx.text_width(f, it.hint))
 		on := first + i == p.sel
-		bx := draw_text(r, f, px + 22, y, "▌", pack(u.bg if on else it.color, e))
-		draw_text(r, f, bx + 4, y, it.label, pack(u.bg if on else u.fg, e), hx - 12)
-		draw_text(r, f, hx, y, it.hint, pack(u.bg if on else u.faint, e))
+		bx := gfx.draw_text(r, f, px + 22, y, "▌", gfx.pack(u.bg if on else it.color, e))
+		gfx.draw_text(r, f, bx + 4, y, it.label, gfx.pack(u.bg if on else u.fg, e), hx - 12)
+		gfx.draw_text(r, f, hx, y, it.hint, gfx.pack(u.bg if on else u.faint, e))
 	}
-	if len(list) == 0 do draw_text(r, f, px + 22, py + lh + 23, "nothing matches", pack(u.faint, e))
-	flush_glyphs(r, f)
+	if len(list) == 0 do gfx.draw_text(r, f, px + 22, py + lh + 23, "nothing matches", gfx.pack(u.faint, e))
+	gfx.flush_glyphs(r, f)
 }

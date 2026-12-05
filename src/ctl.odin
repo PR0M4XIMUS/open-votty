@@ -1,5 +1,7 @@
 package main
 
+import "config"
+import "git"
 import "base:runtime"
 import "core:c"
 import "core:encoding/json"
@@ -429,7 +431,7 @@ Node_Info :: struct {
 	attention:   bool `json:"attention"`,
 	question:    string `json:"question,omitempty"`,
 	tags:        []string `json:"tags"`,
-	changes:     Maybe(Diff_Stat) `json:"changes"`,
+	changes:     Maybe(git.Diff_Stat) `json:"changes"`,
 	idle_ms:     int `json:"idle_ms"`,
 	tabs:        int `json:"tabs"`,
 	current:     bool `json:"current"`,
@@ -467,11 +469,11 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
 		p := t.focus.pane
 		n.cwd = term.pty_cwd(p.pty, context.temp_allocator)
-		n.branch = git_branch(n.cwd)
+		n.branch = git.git_branch(n.cwd)
 		n.program = term.pty_foreground(p.pty, context.temp_allocator)
 		n.cursor = read_end(p.vt)
 		// fresh numbers for the asker, not the overview's cached ones
-		if st, ok := diff_stat(n.cwd); ok do n.changes = st
+		if st, ok := git.diff_stat(n.cwd); ok do n.changes = st
 	}
 	return
 }
@@ -849,21 +851,21 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return agent_event(app, ws, rest[0], strings.join(rest[1:], " ", context.temp_allocator))
 	case "checkpoint":
 		label := strings.join(rest, " ", context.temp_allocator) if len(rest) > 0 else "manual"
-		sha, ok := checkpoint(node_dir(ws), ws.id, label)
+		sha, ok := git.checkpoint(node_dir(ws), ws.id, label)
 		if !ok do return fail("cannot checkpoint: the node is not in a git repository with a commit")
 		return done(sha)
 	case "checkpoints":
-		list := checkpoints(node_dir(ws), ws.id)
+		list := git.checkpoints(node_dir(ws), ws.id)
 		if as_json do return done(to_json(list))
 		sb := strings.builder_make(context.temp_allocator)
 		for c, i in list do fmt.sbprintf(&sb, "%d\t%s\t%s\t%s\n", i + 1, c.sha, c.age, c.label)
 		return done(strings.to_string(sb))
 	case "rollback":
 		if len(rest) < 1 do return fail("usage: rollback NODE N (1 is the newest checkpoint)")
-		list := checkpoints(node_dir(ws), ws.id)
+		list := git.checkpoints(node_dir(ws), ws.id)
 		n, nok := strconv.parse_int(rest[0], 10)
 		if !nok || n < 1 || n > len(list) do return fail("no checkpoint %q; checkpoints NODE lists them", rest[0])
-		if err := rollback(node_dir(ws), ws.id, list[n - 1].sha); err != "" do return fail("%s", err)
+		if err := git.rollback(node_dir(ws), ws.id, list[n - 1].sha); err != "" do return fail("%s", err)
 		set_note(ws, fmt.tprintf("rolled back to %s", list[n - 1].label))
 		emit_event(app, "rollback", ws, list[n - 1].sha)
 		return done(list[n - 1].sha)
@@ -871,7 +873,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		into, _ := option(&args, "--into")
 		keep := flag(&args, "--keep")
 		if !flag(&args, "--yes") do return fail("merge needs the user's approval: votty ctl merge asks for it, --yes skips asking")
-		top, branch, err := merge_worktree(node_dir(ws), into)
+		top, branch, err := git.merge_worktree(node_dir(ws), into)
 		if err != "" {
 			ws.attention = true
 			set_note(ws, strings.split_lines(err, context.temp_allocator)[0])
@@ -881,7 +883,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		emit_event(app, "merged", ws, branch)
 		if keep do return done(fmt.tprintf("merged %s", branch))
 		close_space(app, ws)
-		if why := remove_worktree(top, branch); why != "" do return done(fmt.tprintf("merged %s; kept its worktree: %s", branch, why))
+		if why := git.remove_worktree(top, branch); why != "" do return done(fmt.tprintf("merged %s; kept its worktree: %s", branch, why))
 		return done(fmt.tprintf("merged %s and removed its worktree", branch))
 	case "notify":
 		text := strings.join(rest, " ", context.temp_allocator)
@@ -991,25 +993,25 @@ config_command :: proc(app: ^App, args: []string, as_json: bool) -> Ctl_Result {
 		if len(app.toast) > 0 do return done(string(app.toast[:]))
 		return done()
 	case "get":
-		if v, ok := config_value(&app.cfg, key); ok do return done(v)
+		if v, ok := config.config_value(&app.cfg, key); ok do return done(v)
 		return fail("unknown setting %q", key)
 	case "set":
 		if len(rest) < 3 do return fail("usage: config set KEY VALUE [--save]")
 		value := strings.join(rest[2:], " ", context.temp_allocator)
 		// a bad value must be refused before it reaches the file
-		scratch: Config
-		config_defaults(&scratch)
-		msg := config_set(&scratch, key, value)
-		config_destroy(&scratch)
+		scratch: config.Config
+		config.config_defaults(&scratch)
+		msg := config.config_set(&scratch, key, value)
+		config.config_destroy(&scratch)
 		if msg != "" do return fail("%s", msg)
 		drop_override(app, key)
 		if save {
-			if err := config_save(app.cfg_file, key, value); err != "" do return fail("%s", err)
+			if err := config.config_save(app.cfg_file, key, value); err != "" do return fail("%s", err)
 		} else {
 			append(&app.overrides, fmt.aprintf("%s=%s", key, value))
 		}
 		config_reload(app)
-		if st := find_setting(key); st != nil && !st.live do return done(fmt.tprintf("%s applies to the next start", key))
+		if st := config.find_setting(key); st != nil && !st.live do return done(fmt.tprintf("%s applies to the next start", key))
 		return done()
 	case "unset":
 		if !drop_override(app, key) do return fail("%s is not overridden", key)
@@ -1024,14 +1026,14 @@ config_command :: proc(app: ^App, args: []string, as_json: bool) -> Ctl_Result {
 			doc:     string `json:"doc"`,
 			live:    bool `json:"live"`,
 		}
-		def: Config
-		config_defaults(&def)
-		defer config_destroy(&def)
-		out := make([]Entry, len(SETTINGS), context.temp_allocator)
+		def: config.Config
+		config.config_defaults(&def)
+		defer config.config_destroy(&def)
+		out := make([]Entry, len(config.SETTINGS), context.temp_allocator)
 		sb := strings.builder_make(context.temp_allocator)
-		for st, i in SETTINGS {
-			v, _ := config_value(&app.cfg, st.name)
-			d, _ := config_value(&def, st.name)
+		for st, i in config.SETTINGS {
+			v, _ := config.config_value(&app.cfg, st.name)
+			d, _ := config.config_value(&def, st.name)
 			out[i] = {st.name, strings.clone(v, context.temp_allocator), strings.clone(d, context.temp_allocator), st.hint, st.doc, st.live}
 			fmt.sbprintf(&sb, "%s = %s%s\n", st.name, v, "" if v == d else fmt.tprintf("  (default %s)", d))
 		}
@@ -1045,7 +1047,7 @@ config_command :: proc(app: ^App, args: []string, as_json: bool) -> Ctl_Result {
 open_node_with :: proc(app: ^App, name, cwd: string, worktree: bool, branch: string, cmd: []string, activate: bool, agent := false) -> (^Workspace, string) {
 	dir, label := cwd, name
 	if worktree {
-		wt, err := make_worktree(cwd if cwd != "" else focused_cwd(app), branch)
+		wt, err := git.make_worktree(cwd if cwd != "" else focused_cwd(app), branch)
 		if err != "" do return nil, err
 		dir = wt
 		if label == "" do label = filepath.base(wt)
@@ -1195,7 +1197,7 @@ ctl_client :: proc(argv: []string) -> int {
 			return hook_client(argv[1:])
 		case "config":
 			if len(argv) > 1 {
-				if code, handled := config_local(argv[1:]); handled do return code
+				if code, handled := config.config_local(argv[1:]); handled do return code
 			}
 		}
 	}
@@ -1276,7 +1278,7 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 		if ws.turn_time != {} do record_command(ws, "agent turn", ws.turn_time, ws.duration, 0)
 		set_note(ws, "turn finished")
 		if n, nok := strconv.parse_int(text, 10); nok do ws.tokens = n
-		if dir := node_dir(ws); git_branch(dir) != "" do checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
+		if dir := node_dir(ws); git.git_branch(dir) != "" do git.checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
 		watch_tokens(app, ws)
 		emit_event(app, "finished", ws)
 		run_after_edges(app, ws, 0)

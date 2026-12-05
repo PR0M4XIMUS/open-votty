@@ -1,4 +1,4 @@
-package main
+package git
 
 import "core:fmt"
 import "core:os"

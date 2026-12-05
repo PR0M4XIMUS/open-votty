@@ -1,5 +1,7 @@
 package main
 
+import "config"
+import "gfx"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -7,14 +9,14 @@ import "core:time"
 import "term"
 
 // a config from scratch: defaults, then the file, then -o and runtime overrides
-config_build :: proc(app: ^App, errors: ^[dynamic]string) -> (c: Config) {
-	config_defaults(&c)
-	config_load(&c, app.cfg_file, errors)
+config_build :: proc(app: ^App, errors: ^[dynamic]string) -> (c: config.Config) {
+	config.config_defaults(&c)
+	config.config_load(&c, app.cfg_file, errors)
 	for o in app.overrides {
 		eq := strings.index_byte(o, '=')
 		if eq < 0 {
 			append(errors, fmt.tprintf("invalid option %q", o))
-		} else if msg := config_set(&c, strings.trim_space(o[:eq]), strings.trim_space(o[eq + 1:])); msg != "" {
+		} else if msg := config.config_set(&c, strings.trim_space(o[:eq]), strings.trim_space(o[eq + 1:])); msg != "" {
 			append(errors, msg)
 		}
 	}
@@ -48,15 +50,15 @@ draw_toast :: proc(app: ^App, w: int) {
 	f := &app.f
 	text := string(app.toast[:])
 	u := ui(app)
-	tw := min(text_width(f, text) + 32, w - 16)
+	tw := min(gfx.text_width(f, text) + 32, w - 16)
 	x := f32((w - tw) / 2)
 	y := f32(bar_height(app) + 12)
 	th := f32(f.cell_h + 12)
-	push_rect(r, x, y, f32(tw), th, pack(u.head, 1))
-	box(r, x, y, f32(tw), th, pack(u.blue, 1))
-	flush_rects(r, .Solid)
-	draw_text(r, f, x + 16, y + 6, text, pack(u.fg, 1), x + f32(tw) - 16)
-	flush_glyphs(r, f)
+	gfx.push_rect(r, x, y, f32(tw), th, gfx.pack(u.head, 1))
+	box(r, x, y, f32(tw), th, gfx.pack(u.blue, 1))
+	gfx.flush_rects(r, .Solid)
+	gfx.draw_text(r, f, x + 16, y + 6, text, gfx.pack(u.fg, 1), x + f32(tw) - 16)
+	gfx.flush_glyphs(r, f)
 }
 
 // drops the directories from "/long/path/file:3: message" so the message fits a toast
@@ -72,7 +74,7 @@ config_reload :: proc(app: ^App) {
 	next := config_build(app, &errors)
 	old := app.cfg
 	app.cfg = next
-	defer config_destroy(&old)
+	defer config.config_destroy(&old)
 	app.cfg_sig = config_signature(app)
 
 	theme := theme_of(&app.cfg)
@@ -81,14 +83,14 @@ config_reload :: proc(app: ^App) {
 	f := &app.f
 	f.line_height, f.letter_spacing = app.cfg.line_height, app.cfg.letter_spacing
 	if app.cfg.font != old.font || app.cfg.font_weight != old.font_weight {
-		if !fonts_replace(f, app.cfg.font, f.size, app.scale, app.cfg.font_weight) do append(&errors, fmt.tprintf("cannot load font %q", app.cfg.font))
+		if !gfx.fonts_replace(f, app.cfg.font, f.size, app.scale, app.cfg.font_weight) do append(&errors, fmt.tprintf("cannot load font %q", app.cfg.font))
 	}
 	// the family string lived in the old config
 	f.family = app.cfg.font
 	size := f.size
 	// a size set with the keyboard survives unless the file's size changed
 	if app.cfg.font_size != old.font_size do size = app.cfg.font_size
-	if size != f.size || app.cfg.line_height != old.line_height || app.cfg.letter_spacing != old.letter_spacing do fonts_set_size(f, size, app.scale)
+	if size != f.size || app.cfg.line_height != old.line_height || app.cfg.letter_spacing != old.letter_spacing do gfx.fonts_set_size(f, size, app.scale)
 
 	app.r.opacity = app.cfg.opacity
 	app.r.bold_bright = app.cfg.bold_bright

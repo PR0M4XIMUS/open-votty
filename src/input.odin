@@ -1,5 +1,7 @@
 package main
 
+import "config"
+import "gfx"
 import "core:strings"
 import "core:sys/posix"
 import "core:unicode/utf8"
@@ -81,7 +83,7 @@ on_key :: proc "c" (w: glfw.WindowHandle, key, scancode, action, mods: i32) {
 	if key == glfw.KEY_LEFT_CONTROL || key == glfw.KEY_RIGHT_CONTROL do update_hover(app)
 	if action == glfw.RELEASE do return
 	app.skip_char = false
-	if lookup_binding(&app.cfg, key, m) == .Palette {
+	if config.lookup_binding(&app.cfg, key, m) == .Palette {
 		palette_toggle(app)
 		app.skip_char = true
 		return
@@ -184,7 +186,7 @@ on_refresh :: proc "c" (w: glfw.WindowHandle) {
 }
 
 set_font_size :: proc(app: ^App, size: f32) {
-	fonts_set_size(&app.f, size, app.scale)
+	gfx.fonts_set_size(&app.f, size, app.scale)
 	layout(app)
 }
 
@@ -201,12 +203,12 @@ install_callbacks :: proc(app: ^App) {
 }
 
 handle_shortcut :: proc(app: ^App, key: i32, m: term.Mods) -> bool {
-	action := lookup_binding(&app.cfg, key, m)
+	action := config.lookup_binding(&app.cfg, key, m)
 	if action == .None do return false
 	return run_action(app, action)
 }
 
-run_action :: proc(app: ^App, action: Action) -> bool {
+run_action :: proc(app: ^App, action: config.Action) -> bool {
 	#partial switch action {
 	case .New_Tab:
 		new_tab(app)
@@ -254,7 +256,7 @@ run_action :: proc(app: ^App, action: Action) -> bool {
 	return true
 }
 
-pane_action :: proc(app: ^App, action: Action) -> bool {
+pane_action :: proc(app: ^App, action: config.Action) -> bool {
 	p := focused(app)
 	if p == nil do return false
 	t := p.vt
@@ -553,7 +555,7 @@ search_key :: proc(app: ^App, p: ^Pane, key: i32, m: term.Mods) -> bool {
 		p.search.case_sensitive = !p.search.case_sensitive
 		restart_search(p)
 	case:
-		#partial switch lookup_binding(&app.cfg, key, m) {
+		#partial switch config.lookup_binding(&app.cfg, key, m) {
 		case .Search:
 			p.searching = false
 			p.search.found = false

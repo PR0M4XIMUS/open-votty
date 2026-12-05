@@ -1,5 +1,7 @@
 package main
 
+import "gfx"
+import "git"
 import "core:fmt"
 import "core:math"
 import "core:path/filepath"
@@ -29,13 +31,13 @@ draw_overview :: proc(app: ^App, w, h: int) {
 		ov.fitted = len(app.spaces)
 		cam_go(app, fit_cam(app), 0.4)
 	}
-	begin_frame(r, w, h, u.canvas)
+	gfx.begin_frame(r, w, h, u.canvas)
 	step := 40 * ov_scale(app)
 	if step >= 8 {
 		ox := math.mod(ov.pan.x, step)
 		oy := math.mod(ov.pan.y, step)
-		for y := oy; y < f32(h); y += step do for x := ox; x < f32(w); x += step do push_rect(r, x, y, 1, 1, pack(u.line, 1))
-		flush_rects(r, .Solid)
+		for y := oy; y < f32(h); y += step do for x := ox; x < f32(w); x += step do gfx.push_rect(r, x, y, 1, 1, gfx.pack(u.line, 1))
+		gfx.flush_rects(r, .Solid)
 	}
 	a := chrome(app, w)
 	labels := make([dynamic]Edge_Label, context.temp_allocator)
@@ -79,33 +81,33 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 		tx, ty, tw, th := tab_area(app)
 		layout_node(app, t.root, tx, ty, tw, th)
 		bg := t.focus.pane.vt.bg if t.focus != nil else app.cfg.bg
-		target_begin(r, &ov.target, w, h, bg)
+		gfx.target_begin(r, &ov.target, w, h, bg)
 		r.opacity = 1
 		for n in tab_panes(t) do draw_pane(app, n.pane, false)
 		r.opacity = app.cfg.opacity
-		target_end(r, &ov.target, w, h)
+		gfx.target_end(r, &ov.target, w, h)
 	}
 
 	// the frame takes the state's color; the selection is a heavier frame in the text color
 	frame := fx_color(fx) if st != .Idle else u.line
 	selected := ov.sel == ws
-	push_rect(r, x, y, cw, ch, pack(u.card, alpha))
-	push_rect(r, x, y, cw, head, pack(u.head, alpha))
-	push_rect(r, x, y + head + thumb, cw, 1, pack(u.line, alpha))
-	if ping := f32(app.fx.now - fx.ping); ping >= 0 && ping < 0.4 do box(r, x - 4, y - 4, cw + 8, ch + 8, pack(acc, 1 - ping / 0.4))
-	box(r, x - 1, y - 1, cw + 2, ch + 2, pack(frame, alpha))
-	if selected do box(r, x - 3, y - 3, cw + 6, ch + 6, pack(u.fg, alpha), 2)
-	flush_rects(r, .Solid)
-	append(&r.rects, Rect{x, y + head, cw, thumb, 0, 1, 1, 0, pack(0xffffff, alpha)})
-	flush_rects(r, .Premultiplied, ov.target.tex)
+	gfx.push_rect(r, x, y, cw, ch, gfx.pack(u.card, alpha))
+	gfx.push_rect(r, x, y, cw, head, gfx.pack(u.head, alpha))
+	gfx.push_rect(r, x, y + head + thumb, cw, 1, gfx.pack(u.line, alpha))
+	if ping := f32(app.fx.now - fx.ping); ping >= 0 && ping < 0.4 do box(r, x - 4, y - 4, cw + 8, ch + 8, gfx.pack(acc, 1 - ping / 0.4))
+	box(r, x - 1, y - 1, cw + 2, ch + 2, gfx.pack(frame, alpha))
+	if selected do box(r, x - 3, y - 3, cw + 6, ch + 6, gfx.pack(u.fg, alpha), 2)
+	gfx.flush_rects(r, .Solid)
+	append(&r.rects, gfx.Rect{x, y + head, cw, thumb, 0, 1, 1, 0, gfx.pack(0xffffff, alpha)})
+	gfx.flush_rects(r, .Premultiplied, ov.target.tex)
 	if ws.ask.serial != 0 do draw_question(app, u, ws, x, y + head, cw, thumb)
 	if progress.state != 0 {
 		pc := f32(progress.percent) / 100 if progress.state != 3 else 1
 		color := u.blue
 		if progress.state == 2 do color = u.red
 		if progress.state == 4 do color = u.yellow
-		push_rect(r, x, y + head, cw * pc, 2, pack(color, alpha))
-		flush_rects(r, .Solid)
+		gfx.push_rect(r, x, y + head, cw * pc, 2, gfx.pack(color, alpha))
+		gfx.flush_rects(r, .Solid)
 	}
 
 	// title row: the name in the node's color, tags, and the state on the right
@@ -117,7 +119,7 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 		label = fmt.tprintf("! %s", label)
 	}
 	name := string(ov.edit[:]) if selected && ov.renaming && !ov.answering else string(ws.name[:])
-	if f32(text_width(f, fmt.tprintf(" %s  %s ", name, label))) + 16 > cw {
+	if f32(gfx.text_width(f, fmt.tprintf(" %s  %s ", name, label))) + 16 > cw {
 		short := [Node_Status]string {
 			.Idle    = "·",
 			.Running = spinner(app) if st == .Running else "●",
@@ -128,17 +130,17 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 		label = short[st]
 	}
 	ty := y + 4
-	lx := x + cw - f32(text_width(f, label)) - 8
-	nx := draw_text(r, f, x + 8, ty, name, pack(acc, alpha), lx - 8)
+	lx := x + cw - f32(gfx.text_width(f, label)) - 8
+	nx := gfx.draw_text(r, f, x + 8, ty, name, gfx.pack(acc, alpha), lx - 8)
 	caret := nx
-	for tag in ws.tags do nx = draw_text(r, f, nx + f32(f.cell_w), ty, fmt.tprintf("#%s", tag), pack(u.faint, alpha), lx - 8)
-	draw_text(r, f, lx, ty, label, pack(lcolor, alpha))
+	for tag in ws.tags do nx = gfx.draw_text(r, f, nx + f32(f.cell_w), ty, fmt.tprintf("#%s", tag), gfx.pack(u.faint, alpha), lx - 8)
+	gfx.draw_text(r, f, lx, ty, label, gfx.pack(lcolor, alpha))
 
 	// status line: the latest note, else the folder and branch; hovered, the details
 	fy := y + head + thumb + 4
 	cells := clamp(int(cw * 0.25) / f.cell_w, 6, ACT_N)
 	sx := x + cw - 8 - f32(cells * f.cell_w)
-	draw_text(r, f, sx, fy, spark(ws, cells), pack(acc, alpha))
+	gfx.draw_text(r, f, sx, fy, spark(ws, cells), gfx.pack(acc, alpha))
 	d := max(fx.hover, fx.sel) if len(ws.note) == 0 else fx.hover
 	text, color := string(ws.note[:]), u.yellow
 	if d > 0.5 {
@@ -147,7 +149,7 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 			prog := term.pty_foreground(t.focus.pane.pty, context.temp_allocator)
 			if prog != "" && prog != filepath.base(app.shell) do append(&parts, prog)
 		}
-		if dl := diff_label(ws.diff); ws.diff_ok && dl != "" do append(&parts, dl)
+		if dl := git.diff_label(ws.diff); ws.diff_ok && dl != "" do append(&parts, dl)
 		if ws.tokens > 0 do append(&parts, fmt.tprintf("%dk tokens", ws.tokens / 1000))
 		append(&parts, fmt.tprintf("%d tab%s", len(ws.tabs), "" if len(ws.tabs) == 1 else "s"))
 		append(&parts, fmt.tprintf("#%d", ws.id))
@@ -157,14 +159,14 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 		if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
 			dir := term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
 			text = filepath.base(dir)
-			if br := git_branch(dir); br != "" do text = fmt.tprintf("%s ⎇ %s", text, br)
+			if br := git.git_branch(dir); br != "" do text = fmt.tprintf("%s ⎇ %s", text, br)
 		}
 	}
-	draw_text(r, f, x + 8, fy, text, pack(color, alpha), sx - 8)
-	flush_glyphs(r, f)
+	gfx.draw_text(r, f, x + 8, fy, text, gfx.pack(color, alpha), sx - 8)
+	gfx.flush_glyphs(r, f)
 	if selected && ov.renaming && !ov.answering && app.blink_on {
-		push_rect(r, caret, ty, f32(f.cell_w), f32(f.cell_h), pack(u.fg, 0.8))
-		flush_rects(r, .Solid)
+		gfx.push_rect(r, caret, ty, f32(f.cell_w), f32(f.cell_h), gfx.pack(u.fg, 0.8))
+		gfx.flush_rects(r, .Solid)
 	}
 }
 
@@ -178,9 +180,9 @@ draw_ghost :: proc(app: ^App, u: Ui, g: Ghost) {
 	cw := CARD_W * s
 	ch := f32(app.f.cell_h * 2 + 14) + cw * f32(fh) / f32(max(fw, 1))
 	x, y := g.pos.x * s + app.ov.pan.x, g.pos.y * s + app.ov.pan.y
-	push_rect(r, x, y, cw, ch, pack(u.card, a))
-	box(r, x - 1, y - 1, cw + 2, ch + 2, pack(g.accent, a))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, x, y, cw, ch, gfx.pack(u.card, a))
+	box(r, x - 1, y - 1, cw + 2, ch + 2, gfx.pack(g.accent, a))
+	gfx.flush_rects(r, .Solid)
 }
 
 @(private = "file")
@@ -241,22 +243,22 @@ path_at :: proc(pts: []([2]f32), t: f32) -> [2]f32 {
 }
 
 @(private = "file")
-draw_route :: proc(r: ^Renderer, pts: []([2]f32), th: f32, color: u32, dashed: bool) {
+draw_route :: proc(r: ^gfx.Renderer, pts: []([2]f32), th: f32, color: u32, dashed: bool) {
 	for i in 1 ..< len(pts) {
 		a, b := pts[i - 1], pts[i]
 		lo := [2]f32{min(a.x, b.x), min(a.y, b.y)}
 		hi := [2]f32{max(a.x, b.x), max(a.y, b.y)}
 		if !dashed {
-			push_rect(r, lo.x - th / 2, lo.y - th / 2, hi.x - lo.x + th, hi.y - lo.y + th, color)
+			gfx.push_rect(r, lo.x - th / 2, lo.y - th / 2, hi.x - lo.x + th, hi.y - lo.y + th, color)
 			continue
 		}
 		length := hi.x - lo.x + hi.y - lo.y
 		for d: f32 = 0; d < length; d += th * 6 {
 			n := min(th * 3, length - d)
 			if hi.x > lo.x {
-				push_rect(r, lo.x + d, lo.y - th / 2, n, th, color)
+				gfx.push_rect(r, lo.x + d, lo.y - th / 2, n, th, color)
 			} else {
-				push_rect(r, lo.x - th / 2, lo.y + d, th, n, color)
+				gfx.push_rect(r, lo.x - th / 2, lo.y + d, th, n, color)
 			}
 		}
 	}
@@ -265,13 +267,13 @@ draw_route :: proc(r: ^Renderer, pts: []([2]f32), th: f32, color: u32, dashed: b
 	k := th * 4
 	switch {
 	case p.x < e.x:
-		push_rect(r, e.x - k, e.y - k * 0.75, k, k * 1.5, color)
+		gfx.push_rect(r, e.x - k, e.y - k * 0.75, k, k * 1.5, color)
 	case p.x > e.x:
-		push_rect(r, e.x, e.y - k * 0.75, k, k * 1.5, color)
+		gfx.push_rect(r, e.x, e.y - k * 0.75, k, k * 1.5, color)
 	case p.y < e.y:
-		push_rect(r, e.x - k * 0.75, e.y - k, k * 1.5, k, color)
+		gfx.push_rect(r, e.x - k * 0.75, e.y - k, k * 1.5, k, color)
 	case:
-		push_rect(r, e.x - k * 0.75, e.y, k * 1.5, k, color)
+		gfx.push_rect(r, e.x - k * 0.75, e.y, k * 1.5, k, color)
 	}
 }
 
@@ -294,17 +296,17 @@ draw_edges :: proc(app: ^App, u: Ui, labels: ^[dynamic]Edge_Label, a: f32) {
 			color, text = u.faint, "runs"
 		}
 		pts := edge_path(app, src, dst)
-		draw_route(r, pts, th, pack(color, a), dashed)
+		draw_route(r, pts, th, gfx.pack(color, a), dashed)
 		if len(text) > 32 do text = fmt.tprintf("%s…", text[:31])
 		mid := path_at(pts, 0.5)
 		append(labels, Edge_Label{mid.x, mid.y, text, color})
 	}
 	if ov.link.active {
 		if src := space_of(app, ov.link.from); src != nil && ov.sel != nil && ov.sel != src {
-			draw_route(r, edge_path(app, src, ov.sel), th, pack(u.yellow, 1), true)
+			draw_route(r, edge_path(app, src, ov.sel), th, gfx.pack(u.yellow, 1), true)
 		}
 	}
-	flush_rects(r, .Solid)
+	gfx.flush_rects(r, .Solid)
 }
 
 @(private = "file")
@@ -312,12 +314,12 @@ draw_edge_labels :: proc(app: ^App, u: Ui, labels: []Edge_Label, a: f32) {
 	r := &app.r
 	f := &app.f
 	for l in labels {
-		w := f32(text_width(f, l.text)) + f32(f.cell_w) * 2
-		push_rect(r, l.x - w / 2, l.y - f32(f.cell_h) / 2 - 1, w, f32(f.cell_h) + 2, pack(u.canvas, a))
+		w := f32(gfx.text_width(f, l.text)) + f32(f.cell_w) * 2
+		gfx.push_rect(r, l.x - w / 2, l.y - f32(f.cell_h) / 2 - 1, w, f32(f.cell_h) + 2, gfx.pack(u.canvas, a))
 	}
-	flush_rects(r, .Solid)
-	for l in labels do draw_text(r, f, l.x - f32(text_width(f, l.text)) / 2, l.y - f32(f.cell_h) / 2, l.text, pack(l.color, a))
-	flush_glyphs(r, f)
+	gfx.flush_rects(r, .Solid)
+	for l in labels do gfx.draw_text(r, f, l.x - f32(gfx.text_width(f, l.text)) / 2, l.y - f32(f.cell_h) / 2, l.text, gfx.pack(l.color, a))
+	gfx.flush_glyphs(r, f)
 }
 
 // output or a command travelling between nodes runs along the route as a short train of blocks
@@ -332,10 +334,10 @@ draw_pulses :: proc(app: ^App, u: Ui) {
 		t := ease_in_out(f32((app.fx.now - p.t0) / PULSE_TIME))
 		for i in 0 ..< 4 {
 			q := path_at(pts, t - f32(i) * 0.03)
-			push_rect(r, q.x - k / 2, q.y - k / 2, k, k, pack(p.color, 1 - f32(i) * 0.25))
+			gfx.push_rect(r, q.x - k / 2, q.y - k / 2, k, k, gfx.pack(p.color, 1 - f32(i) * 0.25))
 		}
 	}
-	flush_rects(r, .Solid)
+	gfx.flush_rects(r, .Solid)
 }
 
 // a task handed to a node moves from the sidebar into its card
@@ -351,11 +353,11 @@ draw_flights :: proc(app: ^App, u: Ui, w: int) {
 		t := ease_in_out(f32((app.fx.now - fl.t0) / FLIGHT_TIME))
 		q := from + ([2]f32{x + cw / 2, y + ch / 2} - from) * t
 		text := fmt.tprintf(" %s ", fl.text if len(fl.text) < 28 else fmt.tprintf("%s…", fl.text[:27]))
-		tw := f32(text_width(f, text))
-		push_rect(r, q.x - tw / 2, q.y - f32(f.cell_h) / 2, tw, f32(f.cell_h), pack(u.yellow, 1))
-		flush_rects(r, .Solid)
-		draw_text(r, f, q.x - tw / 2, q.y - f32(f.cell_h) / 2, text, pack(u.bg, 1))
-		flush_glyphs(r, f)
+		tw := f32(gfx.text_width(f, text))
+		gfx.push_rect(r, q.x - tw / 2, q.y - f32(f.cell_h) / 2, tw, f32(f.cell_h), gfx.pack(u.yellow, 1))
+		gfx.flush_rects(r, .Solid)
+		gfx.draw_text(r, f, q.x - tw / 2, q.y - f32(f.cell_h) / 2, text, gfx.pack(u.bg, 1))
+		gfx.flush_glyphs(r, f)
 	}
 }
 
@@ -369,20 +371,20 @@ draw_question :: proc(app: ^App, u: Ui, ws: ^Workspace, x, y, w, h: f32) {
 	lines := 1 + len(q.options) + (1 if len(q.options) == 0 else 0)
 	bh := min(lh * f32(lines) + 12, h)
 	by := y + h - bh
-	push_rect(r, x, by, w, bh, pack(u.card, 0.97))
-	push_rect(r, x, by, w, 1, pack(u.yellow, 1))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, x, by, w, bh, gfx.pack(u.card, 0.97))
+	gfx.push_rect(r, x, by, w, 1, gfx.pack(u.yellow, 1))
+	gfx.flush_rects(r, .Solid)
 	ty := by + 6
-	draw_text(r, f, x + 8, ty, fmt.tprintf("? %s", string(q.text[:])), pack(u.yellow, 1), x + w - 8)
+	gfx.draw_text(r, f, x + 8, ty, fmt.tprintf("? %s", string(q.text[:])), gfx.pack(u.yellow, 1), x + w - 8)
 	if len(q.options) == 0 {
 		hint := "enter to type an answer" if !(app.ov.answering && app.ov.sel == ws) else fmt.tprintf("> %s", string(app.ov.edit[:]))
-		draw_text(r, f, x + 16, ty + lh, hint, pack(u.dim, 1), x + w - 8)
+		gfx.draw_text(r, f, x + 16, ty + lh, hint, gfx.pack(u.dim, 1), x + w - 8)
 	}
 	for o, i in q.options {
-		nx := draw_text(r, f, x + 16, ty + lh * f32(i + 1), fmt.tprintf("%d", i + 1), pack(u.yellow, 1))
-		draw_text(r, f, nx + f32(f.cell_w) * 2, ty + lh * f32(i + 1), o, pack(u.fg, 1), x + w - 8)
+		nx := gfx.draw_text(r, f, x + 16, ty + lh * f32(i + 1), fmt.tprintf("%d", i + 1), gfx.pack(u.yellow, 1))
+		gfx.draw_text(r, f, nx + f32(f.cell_w) * 2, ty + lh * f32(i + 1), o, gfx.pack(u.fg, 1), x + w - 8)
 	}
-	flush_glyphs(r, f)
+	gfx.flush_glyphs(r, f)
 }
 
 sidebar_width :: proc(app: ^App, w: int) -> f32 {
@@ -396,12 +398,12 @@ sidebar_width :: proc(app: ^App, w: int) -> f32 {
 section :: proc(app: ^App, u: Ui, x0, x1: f32, y: ^f32, title, count: string, color: u32, a: f32) {
 	r := &app.r
 	f := &app.f
-	flush_glyphs(r, f)
-	nx := x0 + f32(text_width(f, title) + f.cell_w * 2 + text_width(f, count))
-	push_rect(r, nx + f32(f.cell_w), y^ + f32(f.cell_h) / 2, x1 - nx - f32(f.cell_w), 1, pack(u.line, a))
-	flush_rects(r, .Solid)
-	tx := draw_text(r, f, x0, y^, title, pack(color, a))
-	draw_text(r, f, tx + f32(f.cell_w), y^, count, pack(u.faint, a))
+	gfx.flush_glyphs(r, f)
+	nx := x0 + f32(gfx.text_width(f, title) + f.cell_w * 2 + gfx.text_width(f, count))
+	gfx.push_rect(r, nx + f32(f.cell_w), y^ + f32(f.cell_h) / 2, x1 - nx - f32(f.cell_w), 1, gfx.pack(u.line, a))
+	gfx.flush_rects(r, .Solid)
+	tx := gfx.draw_text(r, f, x0, y^, title, gfx.pack(color, a))
+	gfx.draw_text(r, f, tx + f32(f.cell_w), y^, count, gfx.pack(u.faint, a))
 	y^ += f32(f.cell_h + 8)
 }
 
@@ -424,9 +426,9 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	if len(app.rules) > 0 do need += sec + lh * f32(len(app.rules))
 	if ws := app.ov.sel; ws != nil && len(ws.history) > 0 do need += sec + lh * f32(len(ws.history))
 	bottom := min(f32(h) - f32(f.cell_h) - 24, py + need)
-	push_rect(r, px, py, pw, bottom - py, pack(u.card, 0.97 * a))
-	box(r, px, py, pw, bottom - py, pack(u.line, a))
-	flush_rects(r, .Solid)
+	gfx.push_rect(r, px, py, pw, bottom - py, gfx.pack(u.card, 0.97 * a))
+	box(r, px, py, pw, bottom - py, gfx.pack(u.line, a))
+	gfx.flush_rects(r, .Solid)
 	x0, x1 := px + 12, px + pw - 12
 	y := py + 8
 	room :: proc(y, bottom, lh: f32) -> bool {return y + lh < bottom - 4}
@@ -450,11 +452,11 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 			}
 			who := ""
 			if ws := space_of(app, t.node); ws != nil do who = string(ws.name[:])
-			wx := x1 - f32(text_width(f, who))
-			nx := draw_text(r, f, x0, y, mark, pack(c, a))
-			nx = draw_text(r, f, nx + f32(f.cell_w), y, fmt.tprintf("%d", t.id), pack(u.faint, a))
-			draw_text(r, f, nx + f32(f.cell_w), y, t.text, pack(u.fg if t.state != .Done else u.dim, a), wx - f32(f.cell_w))
-			draw_text(r, f, wx, y, who, pack(accent(u, t.node), a))
+			wx := x1 - f32(gfx.text_width(f, who))
+			nx := gfx.draw_text(r, f, x0, y, mark, gfx.pack(c, a))
+			nx = gfx.draw_text(r, f, nx + f32(f.cell_w), y, fmt.tprintf("%d", t.id), gfx.pack(u.faint, a))
+			gfx.draw_text(r, f, nx + f32(f.cell_w), y, t.text, gfx.pack(u.fg if t.state != .Done else u.dim, a), wx - f32(f.cell_w))
+			gfx.draw_text(r, f, wx, y, who, gfx.pack(accent(u, t.node), a))
 			y += lh
 		}
 		y += 8
@@ -464,8 +466,8 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 		#reverse for e in app.board {
 			if strings.has_prefix(e.key, "task ") do continue
 			if !room(y, bottom, lh) do break
-			nx := draw_text(r, f, x0, y, e.key, pack(u.magenta, a), x0 + (x1 - x0) * 0.4)
-			draw_text(r, f, nx + f32(f.cell_w) * 2, y, strings.split_lines(e.text, context.temp_allocator)[0], pack(u.fg, a), x1)
+			nx := gfx.draw_text(r, f, x0, y, e.key, gfx.pack(u.magenta, a), x0 + (x1 - x0) * 0.4)
+			gfx.draw_text(r, f, nx + f32(f.cell_w) * 2, y, strings.split_lines(e.text, context.temp_allocator)[0], gfx.pack(u.fg, a), x1)
 			y += lh
 		}
 		y += 8
@@ -475,8 +477,8 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 		for rl in app.rules {
 			if !room(y, bottom, lh) do break
 			on := rl.max == 0 || rl.fired < rl.max
-			nx := draw_text(r, f, x0, y, fmt.tprintf("on %s %s", rl.event, rl.target), pack(u.cyan if on else u.faint, a))
-			draw_text(r, f, nx + f32(f.cell_w), y, fmt.tprintf("→ %s", strings.join(rl.action, " ", context.temp_allocator)), pack(u.dim, a), x1)
+			nx := gfx.draw_text(r, f, x0, y, fmt.tprintf("on %s %s", rl.event, rl.target), gfx.pack(u.cyan if on else u.faint, a))
+			gfx.draw_text(r, f, nx + f32(f.cell_w), y, fmt.tprintf("→ %s", strings.join(rl.action, " ", context.temp_allocator)), gfx.pack(u.dim, a), x1)
 			y += lh
 		}
 		y += 8
@@ -488,15 +490,15 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 			if !room(y, bottom, lh) do break
 			mark, color := "✓", u.green
 			if e.exit != 0 do mark, color = fmt.tprintf("✗%d", e.exit), u.red
-			nx := draw_text(r, f, x0, y, mark, pack(color, a))
+			nx := gfx.draw_text(r, f, x0, y, mark, gfx.pack(color, a))
 			meta := fmt.tprintf("%s  %s", short_duration(e.duration), short_age(time.diff(e.started, now)))
-			mx := x1 - f32(text_width(f, meta))
-			draw_text(r, f, nx + f32(f.cell_w), y, e.command if e.command != "" else "(command)", pack(u.fg, a), mx - f32(f.cell_w))
-			draw_text(r, f, mx, y, meta, pack(u.faint, a))
+			mx := x1 - f32(gfx.text_width(f, meta))
+			gfx.draw_text(r, f, nx + f32(f.cell_w), y, e.command if e.command != "" else "(command)", gfx.pack(u.fg, a), mx - f32(f.cell_w))
+			gfx.draw_text(r, f, mx, y, meta, gfx.pack(u.faint, a))
 			y += lh
 		}
 	}
-	flush_glyphs(r, f)
+	gfx.flush_glyphs(r, f)
 }
 
 // keys along the bottom the way htop shows them: the key inverted, then what it does
@@ -513,20 +515,20 @@ draw_help :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	if ov.timeline do help = "←→ span · t close"
 	bh := f32(f.cell_h + 4)
 	by := f32(h) - bh
-	push_rect(r, 0, by, f32(w), bh, pack(u.head, a))
+	gfx.push_rect(r, 0, by, f32(w), bh, gfx.pack(u.head, a))
 	x: f32 = 0
 	keys := make([dynamic]Edge_Label, context.temp_allocator)
 	for it in strings.split(help, " · ", context.temp_allocator) {
 		sp := strings.index_byte(it, ' ')
 		key := fmt.tprintf(" %s ", it[:sp] if sp > 0 else it)
 		rest := fmt.tprintf("%s ", it[sp:]) if sp > 0 else " "
-		kw, rw := f32(text_width(f, key)), f32(text_width(f, rest))
+		kw, rw := f32(gfx.text_width(f, key)), f32(gfx.text_width(f, rest))
 		if x + kw + rw > f32(w) do break
-		push_rect(r, x, by, kw, bh, pack(u.cyan, a))
+		gfx.push_rect(r, x, by, kw, bh, gfx.pack(u.cyan, a))
 		append(&keys, Edge_Label{x, by + 2, key, u.bg}, Edge_Label{x + kw, by + 2, rest, u.fg})
 		x += kw + rw
 	}
-	flush_rects(r, .Solid)
-	for k in keys do draw_text(r, f, k.x, k.y, k.text, pack(k.color, a))
-	flush_glyphs(r, f)
+	gfx.flush_rects(r, .Solid)
+	for k in keys do gfx.draw_text(r, f, k.x, k.y, k.text, gfx.pack(k.color, a))
+	gfx.flush_glyphs(r, f)
 }

@@ -1,11 +1,11 @@
-package main
+package gfx
 
 import "core:c"
 import "core:math"
 import "core:os"
 import "core:strings"
 import "core:unicode"
-import "term"
+import "../term"
 import stbtt "vendor:stb/truetype"
 import gl "vendor:OpenGL"
 

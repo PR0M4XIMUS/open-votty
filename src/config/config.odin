@@ -1,10 +1,10 @@
-package main
+package config
 
 import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "term"
+import "../term"
 import "vendor:glfw"
 
 Action :: enum u8 {

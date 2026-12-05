@@ -1,4 +1,4 @@
-package main
+package gfx
 
 // arms per box char as up, right, down, left: 0 none, 1 light, 2 heavy, 3 double
 BOX_ARMS := [?]string {
