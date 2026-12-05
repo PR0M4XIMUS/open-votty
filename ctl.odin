@@ -435,6 +435,13 @@ Node_Info :: struct {
 	current:     bool `json:"current"`,
 	cursor:      int `json:"cursor"`, // where read --since picks up
 	agent:       string `json:"agent,omitempty"`,
+	tokens:      int `json:"tokens,omitempty"`,
+}
+
+node_dir :: proc(ws: ^Workspace) -> string {
+	t := ws.tabs[ws.cur]
+	if t == nil || t.focus == nil do return ""
+	return term.pty_cwd(t.focus.pane.pty, context.temp_allocator)
 }
 
 node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
@@ -455,6 +462,7 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 		.Idle    = "idle",
 	}
 	n.agent = words[ws.agent_at]
+	n.tokens = ws.tokens
 	if last := last_output(ws); last != {} do n.idle_ms = int(time.tick_since(last) / time.Millisecond)
 	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
 		p := t.focus.pane
@@ -518,9 +526,16 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   board set KEY TEXT | get KEY | rm KEY | list [--json]
                                          a shared board every node and the overview can see
   review NODE [--base BRANCH]            open a node paging the node's changes since it left BRANCH
-  watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--off]
+  watch NODE [--quiet DUR] [--max DUR] [--repeat N] [--tokens N] [--off]
                                          flag the node as stuck when busy but silent, a command
-                                         runs too long, or the same command keeps failing
+                                         runs too long, the same command keeps failing, or its
+                                         agent uses more tokens (its tools are then refused)
+  merge NODE [--into BRANCH] [--keep] [--yes]
+                                         after the user approves, merge the node's worktree branch
+                                         into the main checkout, close the node and drop the worktree
+  checkpoint NODE [LABEL] | checkpoints NODE [--json] | rollback NODE N
+                                         save, list and restore the node's working tree; agents
+                                         with hooks get one after every turn
   ask NODE QUESTION [--options A,B,C] [--timeout S]
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
@@ -808,13 +823,18 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			if name == "--quiet" do w.quiet = d
 			if name == "--max" do w.max = d
 		}
+		if v, has := option(&args, "--tokens"); has {
+			n, nok := strconv.parse_int(v, 10)
+			if !nok || n < 0 do return fail("bad --tokens")
+			w.tokens, w.tokens_fired = n, false
+		}
 		if v, has := option(&args, "--repeat"); has {
 			n, nok := strconv.parse_int(v, 10)
 			if !nok || n < 0 do return fail("bad --repeat")
 			w.repeat = n
 		}
 		w.quiet_fired = false
-		return done(fmt.tprintf("quiet %s, max %s, repeat %d", short_duration(w.quiet) if w.quiet > 0 else "off", short_duration(w.max) if w.max > 0 else "off", w.repeat))
+		return done(fmt.tprintf("quiet %s, max %s, repeat %d, tokens %d", short_duration(w.quiet) if w.quiet > 0 else "off", short_duration(w.max) if w.max > 0 else "off", w.repeat, w.tokens))
 	case "answer":
 		if len(rest) < 1 do return fail("usage: answer NODE TEXT|NUMBER")
 		if ws.ask.serial == 0 do return fail("node %s is not asking anything", string(ws.name[:]))
@@ -835,6 +855,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			emit_event(app, "started", ws)
 		case "PreToolUse":
 			ws.agent_at = .Working
+			if over_budget(ws) do return fail("token budget exceeded: %d used of %d. Stop and report to the user.", ws.tokens, ws.watch.tokens)
 			set_note(ws, text)
 			emit_event(app, "tool", ws, text)
 		case "Notification":
@@ -849,6 +870,9 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			ws.finished += 1
 			ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0
 			set_note(ws, "turn finished")
+			if n, nok := strconv.parse_int(text, 10); nok do ws.tokens = n
+			if dir := node_dir(ws); git_branch(dir) != "" do checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
+			watch_tokens(app, ws)
 			emit_event(app, "finished", ws)
 			run_after_edges(app, ws, 0)
 		case "SessionEnd":
@@ -857,6 +881,42 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return fail("unknown agent event %q", rest[0])
 		}
 		return done()
+	case "checkpoint":
+		label := strings.join(rest, " ", context.temp_allocator) if len(rest) > 0 else "manual"
+		sha, ok := checkpoint(node_dir(ws), ws.id, label)
+		if !ok do return fail("cannot checkpoint: the node is not in a git repository with a commit")
+		return done(sha)
+	case "checkpoints":
+		list := checkpoints(node_dir(ws), ws.id)
+		if as_json do return done(to_json(list))
+		sb := strings.builder_make(context.temp_allocator)
+		for c, i in list do fmt.sbprintf(&sb, "%d\t%s\t%s\t%s\n", i + 1, c.sha, c.age, c.label)
+		return done(strings.to_string(sb))
+	case "rollback":
+		if len(rest) < 1 do return fail("usage: rollback NODE N (1 is the newest checkpoint)")
+		list := checkpoints(node_dir(ws), ws.id)
+		n, nok := strconv.parse_int(rest[0], 10)
+		if !nok || n < 1 || n > len(list) do return fail("no checkpoint %q; checkpoints NODE lists them", rest[0])
+		if err := rollback(node_dir(ws), ws.id, list[n - 1].sha); err != "" do return fail("%s", err)
+		set_note(ws, fmt.tprintf("rolled back to %s", list[n - 1].label))
+		emit_event(app, "rollback", ws, list[n - 1].sha)
+		return done(list[n - 1].sha)
+	case "merge":
+		into, _ := option(&args, "--into")
+		keep := flag(&args, "--keep")
+		if !flag(&args, "--yes") do return fail("merge needs the user's approval: votty ctl merge asks for it, --yes skips asking")
+		top, branch, err := merge_worktree(node_dir(ws), into)
+		if err != "" {
+			ws.attention = true
+			set_note(ws, strings.split_lines(err, context.temp_allocator)[0])
+			emit_event(app, "attention", ws, err)
+			return fail("%s", err)
+		}
+		emit_event(app, "merged", ws, branch)
+		if keep do return done(fmt.tprintf("merged %s", branch))
+		close_space(app, ws)
+		if why := remove_worktree(top, branch); why != "" do return done(fmt.tprintf("merged %s; kept its worktree: %s", branch, why))
+		return done(fmt.tprintf("merged %s and removed its worktree", branch))
 	case "notify":
 		text := strings.join(rest, " ", context.temp_allocator)
 		set_note(ws, text)
@@ -1109,6 +1169,11 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 	}
 	// board entries remember which node wrote them
 	if len(args) > 1 && args[0] == "board" && args[1] == "set" && node != "" do append(&res, "--from", node)
+	if len(res) > 1 && res[0] == "merge" && !slice.contains(res[:], "--yes") {
+		ok, answer := ctl_call({"ask", res[1], "Merge this node's branch into the main checkout and close the node?", "--options", "yes,no"})
+		if !ok || answer != "yes" do return nil, "merge not approved"
+		append(&res, "--yes")
+	}
 	return res[:], ""
 }
 

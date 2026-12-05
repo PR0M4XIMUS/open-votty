@@ -11,7 +11,7 @@ import "term"
 //   node ID X Y NAME           a workspace on the canvas
 //   tab ID TREE...             a tab of that node: L CWD for a pane, S STACK RATIO then both children
 //   edge FROM TO KIND COMMAND
-//   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT | board KEY TEXT
+//   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT TOKENS | board KEY TEXT
 //   task ID STATE NODE TAG AFTER TEXT RESULT
 //   rule ID EVENT TARGET MAX FIRED COMMAND...
 //   current ID
@@ -95,8 +95,8 @@ session_save :: proc(app: ^App) {
 			field(&sb, t)
 			strings.write_byte(&sb, '\n')
 		}
-		if w := ws.watch; w.quiet > 0 || w.max > 0 || w.repeat > 0 {
-			fmt.sbprintf(&sb, "watch\t%d\t%d\t%d\t%d\n", ws.id, i64(w.quiet), i64(w.max), w.repeat)
+		if w := ws.watch; w.quiet > 0 || w.max > 0 || w.repeat > 0 || w.tokens > 0 {
+			fmt.sbprintf(&sb, "watch\t%d\t%d\t%d\t%d\t%d\n", ws.id, i64(w.quiet), i64(w.max), w.repeat, w.tokens)
 		}
 		for t in ws.tabs {
 			strings.write_string(&sb, "tab")
@@ -260,6 +260,7 @@ session_load :: proc(app: ^App) -> bool {
 			mx, _ := strconv.parse_i64(f[3])
 			rp, _ := strconv.parse_int(f[4])
 			ws.watch = {quiet = time.Duration(q), max = time.Duration(mx), repeat = rp}
+			if len(f) > 5 do ws.watch.tokens, _ = strconv.parse_int(f[5])
 		case "board":
 			if len(f) < 3 do continue
 			board_set(app, unfield(f[1]), unfield(f[2]), 0)

@@ -110,8 +110,11 @@ task_prompt :: proc(t: ^Task) -> string {
 task_dispatch :: proc(app: ^App) {
 	if len(app.tasks) == 0 do return
 	for &t in app.tasks do if t.state == .Claimed && space_of(app, t.node) == nil do task_set(app, &t, .Open, 0)
+	working := 0
+	for ws in app.spaces do if ws.agent && ws.agent_at == .Working do working += 1
 	for ws in app.spaces {
-		if !ws.agent || ws.agent_at != .Idle || ws.attention || holds_task(app, ws) do continue
+		if app.cfg.max_agents > 0 && working >= app.cfg.max_agents do return
+		if !ws.agent || ws.agent_at != .Idle || ws.attention || over_budget(ws) || holds_task(app, ws) do continue
 		t := next_task(app, ws, true)
 		if t == nil do continue
 		tab := ws.tabs[ws.cur]
@@ -121,6 +124,7 @@ task_dispatch :: proc(app: ^App) {
 		append(&out, '\r')
 		node_input(app, ws, out[:])
 		ws.agent_at = .Working
+		working += 1
 		task_set(app, t, .Claimed, ws.id)
 		set_note(ws, fmt.tprintf("task %d", t.id))
 		emit_event(app, "task", ws, t.text)

@@ -53,6 +53,10 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 					v, ok := strconv.parse_int(w[7:], 10)
 					if !ok do return fail_line(n, fmt.tprintf("bad repeat %q", w))
 					p.watch.repeat = v
+				case strings.has_prefix(w, "tokens="):
+					v, ok := strconv.parse_int(w[7:], 10)
+					if !ok do return fail_line(n, fmt.tprintf("bad tokens %q", w))
+					p.watch.tokens = v
 				case w == "agent":
 					p.agent = true
 				case w == "worktree":

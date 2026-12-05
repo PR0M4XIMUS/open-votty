@@ -74,7 +74,16 @@ MCP_TOOLS := [?]Mcp_Tool {
 			{"quiet", "string", "busy but silent this long, like 10m", "--quiet", false},
 			{"max", "string", "one command running this long", "--max", false},
 			{"repeat", "integer", "the same command failing this many times", "--repeat", false},
+			{"tokens", "integer", "an agent using more tokens than this; its tools are refused after", "--tokens", false},
 		}},
+	{"merge", "after the user approves, merge a node's worktree branch into the main checkout, close it and drop the worktree", {"merge"}, {
+			NODE,
+			{"into", "string", "branch the main checkout must have out", "--into", false},
+			{"keep", "boolean", "keep the node and its worktree", "--keep", false},
+		}},
+	{"checkpoint", "save the node's working tree, untracked files included", {"checkpoint"}, {NODE, {"label", "string", "what it is", "", false}}},
+	{"checkpoints", "the node's checkpoints, newest first", {"checkpoints", "--json"}, {NODE}},
+	{"rollback", "restore the node's working tree and branch to a checkpoint; the current state is saved first", {"rollback"}, {NODE, {"n", "integer", "1 is the newest checkpoint", "", true}}},
 	{"review", "open a node paging this node's changes for the user", {"review"}, {NODE, {"base", "string", "base branch", "--base", false}}},
 	{"close", "close a node", {"close"}, {NODE}},
 	{"rule_on", "run a ctl command whenever a node emits an event; ok and failed match finished commands", {"on"}, {

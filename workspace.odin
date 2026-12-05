@@ -48,6 +48,7 @@ Workspace :: struct {
 	agent:     bool, // panes get the votty-sh $SHELL so commands show up in a runs node
 	agent_at:  Agent_State, // reported by the agent's own hooks
 	turn_at:   time.Tick,
+	tokens:    int, // the agent's session so far: input, output and cache writes
 }
 
 Agent_State :: enum u8 {
@@ -113,6 +114,8 @@ Watch :: struct {
 	quiet:        time.Duration, // busy but silent this long
 	max:          time.Duration, // one command running this long
 	repeat:       int, // the same command failing this many times in a row
+	tokens:       int, // an agent using more tokens than this
+	tokens_fired: bool,
 	quiet_fired:  bool,
 	max_fired:    u64, // command start count the max alarm fired for
 }
@@ -169,6 +172,16 @@ watch_tick :: proc(app: ^App) {
 			stuck(app, ws, fmt.tprintf("command running for %s", short_duration(time.tick_since(p.cmd_tick))))
 		}
 	}
+}
+
+over_budget :: proc(ws: ^Workspace) -> bool {
+	return ws.watch.tokens > 0 && ws.tokens > ws.watch.tokens
+}
+
+watch_tokens :: proc(app: ^App, ws: ^Workspace) {
+	if !over_budget(ws) || ws.watch.tokens_fired do return
+	ws.watch.tokens_fired = true
+	stuck(app, ws, fmt.tprintf("used %d tokens, over the budget of %d", ws.tokens, ws.watch.tokens))
 }
 
 // how many times in a row the last command has failed

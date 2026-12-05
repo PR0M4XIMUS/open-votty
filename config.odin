@@ -83,6 +83,7 @@ Config :: struct {
 	tab_bar:       Tab_Bar,
 	cwd:           string, // where the first node starts
 	run_tabs:      int,
+	max_agents:    int, // agent nodes the task queue keeps busy at once; 0 no limit
 	env:           [dynamic]string, // KEY=value for every pane
 	theme:         string,
 	sources:       [dynamic]string, // files this config was read from
@@ -131,6 +132,7 @@ SETTINGS := [?]Setting {
 	{"scroll_lines", "1..100", "lines per wheel notch", true},
 	{"word_chars", "characters", "non alphanumerics a double click keeps in a word", true},
 	{"run_tabs", "1..100", "finished commands kept in a runs node", true},
+	{"max_agents", "0..100", "agent nodes the task queue keeps working at once, 0 for no limit", true},
 	{"image_memory", "1..16384", "megabytes of images across all panes", true},
 	{"shell", "path", "default shell for new panes", true},
 	{"working_directory", "path", "where the first node starts", true},
@@ -518,6 +520,10 @@ config_apply :: proc(c: ^Config, key, val: string) -> bool {
 		v, ok := strconv.parse_int(val)
 		if !ok || v < 1 || v > 100 do return false
 		c.run_tabs = v
+	case key == "max_agents":
+		v, ok := strconv.parse_int(val)
+		if !ok || v < 0 || v > 100 do return false
+		c.max_agents = v
 	case strings.has_prefix(key, "env."):
 		name := key[4:]
 		if name == "" || strings.contains_any(name, "= \t") do return false
@@ -628,6 +634,8 @@ config_value :: proc(c: ^Config, key: string) -> (string, bool) {
 		return c.word_chars, true
 	case "run_tabs":
 		return num(c.run_tabs), true
+	case "max_agents":
+		return num(c.max_agents), true
 	case "image_memory":
 		return num(c.image_memory >> 20), true
 	case "shell":

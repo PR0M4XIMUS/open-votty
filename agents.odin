@@ -71,7 +71,7 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl ask NODE QUESTION [--options A,B,C] [--timeout S]`" + ` | block until the user answers; prints the answer (non zero exit on timeout) |
 | ` + "`votty ctl answer NODE TEXT|N`" + ` | answer another node's pending question |
 | ` + "`votty ctl history NODE [--limit N] [--json]`" + ` | commands the node ran, with start time, duration and exit code |
-| ` + "`votty ctl watch NODE [--quiet 10m] [--max 30m] [--repeat 3] [--off]`" + ` | flag the node as stuck when it is busy but silent, a command runs too long, or the same command keeps failing |
+| ` + "`votty ctl watch NODE [--quiet 10m] [--max 30m] [--repeat 3] [--tokens N] [--off]`" + ` | flag the node as stuck when it is busy but silent, a command runs too long, the same command keeps failing, or its agent goes over a token budget (its tools are refused from then on) |
 | ` + "`votty ctl review NODE [--base BRANCH]`" + ` | open a node paging the node's changes since it left BRANCH |
 | ` + "`votty ctl snapshot NODE FILE.png`" + ` | save a picture of the node; useful when a TUI or image is easier to see than to read |
 | ` + "`votty ctl tag NODE TAG...` / `untag`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them in send, paste and notify |
@@ -84,6 +84,8 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
 | ` + "`votty ctl task add TEXT [--tag T] [--after ID,ID]`" + ` | queue a task; a tagged task is pasted into the next idle agent node with that tag |
 | ` + "`votty ctl task list` / `claim NODE` / `done ID [--result T]` / `fail ID` / `rm ID`" + ` | follow, take and close tasks; run ` + "`task done`" + ` when you finish one you were given |
+| ` + "`votty ctl merge NODE [--into BRANCH] [--keep]`" + ` | after the user approves, merge the node's worktree branch, close the node and drop the worktree |
+| ` + "`votty ctl checkpoints NODE` / `checkpoint NODE [LABEL]` / `rollback NODE N`" + ` | snapshots of the working tree, taken after every agent turn; rollback is itself undoable |
 | ` + "`votty ctl hooks [FILE]`" + ` | install Claude Code hooks so a node shows when its agent works, waits or finished a turn |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 
@@ -122,7 +124,7 @@ failure and print the reason.
 A team file sets up a whole workflow with one ` + "`votty ctl up team.votty`" + `:
 
 ` + "```" + `
-# node NAME [cwd=DIR] [worktree[=BRANCH]] [agent] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [-- COMMAND...]
+# node NAME [cwd=DIR] [worktree[=BRANCH]] [agent] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [tokens=N] [-- COMMAND...]
 node planner
 node backend  worktree=feat/api  agent tag=workers watch=10m repeat=3 -- claude
 node frontend worktree=feat/ui   agent tag=workers watch=10m repeat=3 -- claude
@@ -266,6 +268,40 @@ hook_client :: proc(args: []string) -> int {
 	case "Notification":
 		text, _ = in_obj["message"].(json.String)
 	}
-	ctl_call({"agent", node, args[0], string(text)})
+	if args[0] == "Stop" {
+		path, _ := in_obj["transcript_path"].(json.String)
+		text = json.String(fmt.tprintf("%d", transcript_tokens(string(path))))
+	}
+	ok, body := ctl_call({"agent", node, args[0], string(text)})
+	// exit 2 makes Claude Code refuse the tool and show the agent why
+	if !ok && args[0] == "PreToolUse" && strings.has_prefix(body, "token budget") {
+		fmt.eprintln(body)
+		return 2
+	}
 	return 0
+}
+
+// tokens a Claude Code session used: input, output and cache writes, once per message
+@(private = "file")
+transcript_tokens :: proc(path: string) -> int {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return 0
+	seen := make(map[string]bool, allocator = context.temp_allocator)
+	total := 0
+	text := string(data)
+	for line in strings.split_lines_iterator(&text) {
+		if !strings.contains(line, `"usage"`) do continue
+		v, perr := json.parse_string(line, parse_integers = true, allocator = context.temp_allocator)
+		if perr != nil do continue
+		msg, _ := v.(json.Object)["message"].(json.Object)
+		usage, _ := msg["usage"].(json.Object)
+		id, _ := msg["id"].(json.String)
+		if usage == nil || seen[id] do continue
+		seen[id] = true
+		for k in ([]string{"input_tokens", "output_tokens", "cache_creation_input_tokens"}) {
+			n, _ := usage[k].(json.Integer)
+			total += int(n)
+		}
+	}
+	return total
 }
