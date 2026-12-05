@@ -188,6 +188,7 @@ run_request :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		if pane == nil do return {ok = false, body = "cannot start the command"}
 		trim_runs(app, ws)
 	}
+	if caller != nil do pulse(app, caller.id, ws.id, ui(app).faint)
 	if title == "" do title = strings.join(argv, " ", context.temp_allocator)
 	clear(&pane.vt.title)
 	append(&pane.vt.title, title[:min(len(title), 200)])

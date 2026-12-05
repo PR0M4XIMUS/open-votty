@@ -47,13 +47,15 @@ draw_toast :: proc(app: ^App, w: int) {
 	r := &app.r
 	f := &app.f
 	text := string(app.toast[:])
-	tw := min(text_width(f, text) + 24, w - 16)
+	u := ui(app)
+	tw := min(text_width(f, text) + 32, w - 16)
 	x := f32((w - tw) / 2)
-	y := f32(bar_height(app) + 10)
-	push_rect(r, x, y, f32(tw), f32(f.cell_h + 12), pack(0x262932, 0.97))
-	push_rect(r, x, y, f32(tw), 2, pack(0x6ab0f3, 1))
+	y := f32(bar_height(app) + 12)
+	th := f32(f.cell_h + 12)
+	push_rect(r, x, y, f32(tw), th, pack(u.head, 1))
+	box(r, x, y, f32(tw), th, pack(u.blue, 1))
 	flush_rects(r, .Solid)
-	draw_text(r, f, x + 12, y + 6, text, pack(0xe6e8ee, 1), x + f32(tw) - 12)
+	draw_text(r, f, x + 16, y + 6, text, pack(u.fg, 1), x + f32(tw) - 16)
 	flush_glyphs(r, f)
 }
 

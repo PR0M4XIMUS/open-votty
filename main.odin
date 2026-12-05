@@ -93,6 +93,11 @@ App :: struct {
 	},
 	cursor_kind: int,
 	tab_hits:    [dynamic]Tab_Hit,
+	dot_hits:    [dynamic]Tab_Hit, // node dots in the tab bar; tab is the node index
+	fx:          Fx,
+	pal:         Palette,
+	shot:        string, // a screenshot to take this frame
+	shot_err:    string,
 	dirty:       bool,
 	scale:       f32,
 	mods:        term.Mods,
@@ -229,6 +234,7 @@ pane_pump :: proc(app: ^App, p: ^Pane) -> bool {
 	if len(p.buf) > 0 {
 		term.feed(p.vt, p.buf[:])
 		p.out_tick = time.tick_now()
+		if p.space != nil do activity_add(p.space, len(p.buf))
 		app.dirty = true
 		run_forward(p, p.buf[:])
 	}
@@ -501,15 +507,18 @@ syncing :: proc(app: ^App) -> bool {
 
 render :: proc(app: ^App) {
 	start := time.tick_now()
+	moving := fx_tick(app)
 	w, h := glfw.GetFramebufferSize(app.win)
 	fp := focused(app)
 	bg := fp.vt.bg if fp != nil else app.cfg.bg
 	if app.ov.open {
 		draw_overview(app, int(w), int(h))
 		draw_toast(app, int(w))
+		draw_palette(app, int(w), int(h))
+		if app.shot != "" do take_shot(app, int(w), int(h))
 		end_frame(&app.r)
 		glfw.SwapBuffers(app.win)
-		app.dirty = false
+		app.dirty = moving
 		app.last_frame = time.tick_now()
 		return
 	}
@@ -522,26 +531,29 @@ render :: proc(app: ^App) {
 	draw_tab_bar(app)
 	draw_toast(app, int(w))
 	if ws := cur_space(app); ws != nil && ws.ask.serial != 0 do draw_ask_banner(app, ws, int(w))
+	draw_palette(app, int(w), int(h))
+	if app.shot != "" do take_shot(app, int(w), int(h))
 	end_frame(&app.r)
 	el := time.tick_since(start)
 	app.r.stats.cpu += el
 	app.r.stats.worst = max(app.r.stats.worst, el)
 	glfw.SwapBuffers(app.win)
-	app.dirty = false
+	app.dirty = moving
 	app.last_frame = time.tick_now()
 }
 
 draw_ask_banner :: proc(app: ^App, ws: ^Workspace, w: int) {
 	r := &app.r
 	f := &app.f
+	u := ui(app)
 	bh := f32(f.cell_h + 8)
 	y := f32(bar_height(app))
-	push_rect(r, 0, y, f32(w), bh, pack(0x2a2215, 0.97))
-	push_rect(r, 0, y + bh - 2, f32(w), 2, pack(0xf0a030, 1))
+	push_rect(r, 0, y, f32(w), bh, pack(mix(u.bg, u.yellow, 0.16), 0.97))
+	push_rect(r, 0, y + bh - 2, f32(w), 2, pack(u.yellow, 1))
 	flush_rects(r, .Solid)
 	opts := strings.join(ws.ask.options[:], " / ", context.temp_allocator)
 	text := fmt.tprintf("? %s   %s   answer in the overview: ctrl+shift+space", string(ws.ask.text[:]), opts)
-	draw_text(r, f, 8, y + 4, text, pack(0xf6d28a, 1), f32(w - 4))
+	draw_text(r, f, 8, y + 4, text, pack(u.yellow, 1), f32(w - 4))
 	flush_glyphs(r, f)
 }
 
@@ -688,6 +700,9 @@ main :: proc() {
 		for len(app.spaces) > 0 do close_workspace(app)
 		delete(app.spaces)
 		delete(app.tab_hits)
+		delete(app.dot_hits)
+		fx_free(app)
+		palette_free(app)
 		overview_free(app)
 		edges_free(app)
 		board_free(app)
@@ -713,7 +728,12 @@ main :: proc() {
 			wait := 0.5
 			if app.anim_wait >= 0 do wait = min(wait, f64(max(app.anim_wait, 1)) / 1000)
 			if d, ok := ctl_next_deadline(app); ok do wait = min(wait, max(d, 0.001))
+			if app.fx.next != {} do wait = min(wait, max(time.duration_seconds(time.tick_diff(time.tick_now(), app.fx.next)), 0.001))
 			glfw.WaitEventsTimeout(wait)
+		}
+		if app.fx.next != {} && time.tick_diff(app.fx.next, time.tick_now()) >= 0 {
+			app.fx.next = {}
+			app.dirty = true
 		}
 		if time.tick_since(blink_at) >= 500 * time.Millisecond {
 			blink_at = time.tick_now()

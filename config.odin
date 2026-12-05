@@ -43,6 +43,7 @@ Action :: enum u8 {
 	Reload_Config,
 	Jump_Waiting,
 	Send_Output,
+	Palette,
 }
 
 Binding :: struct {
@@ -84,6 +85,7 @@ Config :: struct {
 	cwd:           string, // where the first node starts
 	run_tabs:      int,
 	max_agents:    int, // agent nodes the task queue keeps busy at once; 0 no limit
+	animations:    bool,
 	env:           [dynamic]string, // KEY=value for every pane
 	theme:         string,
 	sources:       [dynamic]string, // files this config was read from
@@ -133,6 +135,7 @@ SETTINGS := [?]Setting {
 	{"word_chars", "characters", "non alphanumerics a double click keeps in a word", true},
 	{"run_tabs", "1..100", "finished commands kept in a runs node", true},
 	{"max_agents", "0..100", "agent nodes the task queue keeps working at once, 0 for no limit", true},
+	{"animations", "true or false", "move the overview, cards and edges smoothly", true},
 	{"image_memory", "1..16384", "megabytes of images across all panes", true},
 	{"shell", "path", "default shell for new panes", true},
 	{"working_directory", "path", "where the first node starts", true},
@@ -197,6 +200,7 @@ DEFAULT_BINDINGS := [?]struct {
 	{"ctrl+shift+r", .Reload_Config},
 	{"ctrl+shift+a", .Jump_Waiting},
 	{"ctrl+shift+s", .Send_Output},
+	{"ctrl+shift+p", .Palette},
 }
 
 KEY_NAMES := [?]struct {
@@ -288,6 +292,7 @@ config_defaults :: proc(c: ^Config) {
 	c.scroll_lines = 3
 	c.word_chars = strings.clone(term.WORD_CHARS)
 	c.run_tabs = 8
+	c.animations = true
 	for d in DEFAULT_BINDINGS {
 		b, _ := parse_keys(d.keys)
 		b.action = d.action
@@ -520,6 +525,8 @@ config_apply :: proc(c: ^Config, key, val: string) -> bool {
 		v, ok := strconv.parse_int(val)
 		if !ok || v < 1 || v > 100 do return false
 		c.run_tabs = v
+	case key == "animations":
+		c.animations = parse_bool(val) or_return
 	case key == "max_agents":
 		v, ok := strconv.parse_int(val)
 		if !ok || v < 0 || v > 100 do return false
@@ -636,6 +643,8 @@ config_value :: proc(c: ^Config, key: string) -> (string, bool) {
 		return num(c.run_tabs), true
 	case "max_agents":
 		return num(c.max_agents), true
+	case "animations":
+		return yes(c.animations), true
 	case "image_memory":
 		return num(c.image_memory >> 20), true
 	case "shell":

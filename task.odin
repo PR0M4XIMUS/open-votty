@@ -127,6 +127,7 @@ task_dispatch :: proc(app: ^App) {
 		working += 1
 		task_set(app, t, .Claimed, ws.id)
 		set_note(ws, fmt.tprintf("task %d", t.id))
+		flight(app, t.text, ws.id)
 		emit_event(app, "task", ws, t.text)
 	}
 }

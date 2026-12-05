@@ -1,0 +1,258 @@
+package main
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:unicode"
+import "core:unicode/utf8"
+import "term"
+import "vendor:glfw"
+
+// ctrl+shift+p: everything votty can do, found by typing; ">" runs a ctl command
+Palette :: struct {
+	open:  bool,
+	query: [dynamic]u8,
+	sel:   int,
+	t0:    f64,
+}
+
+@(private = "file")
+Pal_Kind :: enum u8 {
+	Go,
+	Ctl,
+	Overview,
+	Timeline,
+	New,
+	New_Agent,
+	Reload,
+	Waiting,
+}
+
+@(private = "file")
+Pal_Item :: struct {
+	label: string,
+	hint:  string,
+	kind:  Pal_Kind,
+	node:  int,
+	args:  []string,
+	score: int,
+	color: u32,
+}
+
+palette_free :: proc(app: ^App) {
+	delete(app.pal.query)
+}
+
+palette_toggle :: proc(app: ^App) {
+	p := &app.pal
+	p.open = !p.open
+	clear(&p.query)
+	p.sel = 0
+	p.t0 = fx_now()
+	app.dirty = true
+}
+
+// how well the query matches as an in-order subsequence; -1 when it does not
+@(private = "file")
+fuzzy :: proc(q, s: string) -> int {
+	if q == "" do return 0
+	score, run, j := 0, 0, 0
+	ls := strings.to_lower(s, context.temp_allocator)
+	for ch in strings.to_lower(q, context.temp_allocator) {
+		found := false
+		for j < len(ls) {
+			c, n := utf8.decode_rune_in_string(ls[j:])
+			at := j
+			j += n
+			if c != ch {
+				run = 0
+				continue
+			}
+			run += 1
+			score += 1 + run * 2
+			if at == 0 || ls[at - 1] == ' ' do score += 4
+			found = true
+			break
+		}
+		if !found do return -1
+	}
+	return score - len(s) / 8
+}
+
+@(private = "file")
+items :: proc(app: ^App) -> []Pal_Item {
+	u := ui(app)
+	q := strings.trim_space(string(app.pal.query[:]))
+	out := make([dynamic]Pal_Item, context.temp_allocator)
+	if strings.has_prefix(q, ">") {
+		cmd := strings.trim_space(q[1:])
+		args, ok := split_quoted(cmd)
+		if ok && len(args) > 0 do append(&out, Pal_Item{label = fmt.tprintf("votty ctl %s", cmd), hint = "run", kind = .Ctl, args = args, color = u.cyan})
+		return out[:]
+	}
+	for ws in app.spaces {
+		append(&out, Pal_Item{label = fmt.tprintf("Go to %s", string(ws.name[:])), hint = status_word(ws), kind = .Go, node = ws.id, color = accent(u, ws.id)})
+	}
+	append(&out, Pal_Item{label = "Overview", hint = "ctrl+shift+space", kind = .Overview, color = u.blue})
+	append(&out, Pal_Item{label = "Timeline", hint = "every node over time", kind = .Timeline, color = u.blue})
+	append(&out, Pal_Item{label = "Jump to the node that needs you", hint = "ctrl+shift+a", kind = .Waiting, color = u.yellow})
+	append(&out, Pal_Item{label = "New node", kind = .New, color = u.green})
+	append(&out, Pal_Item{label = "New agent node", hint = "commands show in a runs node", kind = .New_Agent, color = u.green})
+	append(&out, Pal_Item{label = "Reload config", kind = .Reload, color = u.dim})
+	target := app.ov.sel if app.ov.open && app.ov.sel != nil else cur_space(app)
+	if target != nil {
+		id := fmt.tprintf("%d", target.id)
+		name := string(target.name[:])
+		add :: proc(out: ^[dynamic]Pal_Item, label, hint: string, color: u32, args: ..string) {
+			append(out, Pal_Item{label = label, hint = hint, kind = .Ctl, args = slice.clone(args, context.temp_allocator), color = color})
+		}
+		add(&out, fmt.tprintf("Review %s", name), "its changes", u.cyan, "review", id)
+		add(&out, fmt.tprintf("Checkpoint %s", name), "save its working tree", u.cyan, "checkpoint", id, "from the palette")
+		add(&out, fmt.tprintf("Roll back %s", name), "to its newest checkpoint", u.yellow, "rollback", id, "1")
+		add(&out, fmt.tprintf("Merge %s", name), "into the main checkout, then close it", u.magenta, "merge", id, "--yes")
+		add(&out, fmt.tprintf("Close %s", name), "", u.red, "close", id)
+	}
+	if q != "" {
+		append(&out, Pal_Item{label = fmt.tprintf("Add task: %s", q), hint = "queue it", kind = .Ctl, args = slice.clone([]string{"task", "add", q}, context.temp_allocator), color = u.yellow})
+	}
+	keep := make([dynamic]Pal_Item, context.temp_allocator)
+	for &it in out {
+		if strings.has_prefix(it.label, "Add task") {
+			it.score = -1000
+			append(&keep, it)
+			continue
+		}
+		it.score = fuzzy(q, it.label)
+		if it.score >= 0 do append(&keep, it)
+	}
+	slice.stable_sort_by(keep[:], proc(a, b: Pal_Item) -> bool {return a.score > b.score})
+	return keep[:]
+}
+
+@(private = "file")
+run_item :: proc(app: ^App, it: Pal_Item) {
+	switch it.kind {
+	case .Go:
+		if ws := space_of(app, it.node); ws != nil {
+			if app.ov.open {
+				open_node(app, ws)
+			} else {
+				switch_space(app, space_index(app, ws))
+			}
+		}
+	case .Overview:
+		overview_toggle(app)
+	case .Timeline:
+		if !app.ov.open do overview_toggle(app)
+		app.ov.timeline = true
+		app.ov.timeline_t0 = fx_now()
+	case .Waiting:
+		jump_waiting(app)
+	case .New:
+		ws := new_workspace(app, activate = !app.ov.open)
+		if ws != nil && app.ov.open do app.ov.sel = ws
+	case .New_Agent:
+		ws := new_workspace(app, activate = !app.ov.open, agent = true)
+		if ws != nil && app.ov.open do app.ov.sel = ws
+	case .Reload:
+		config_reload(app)
+	case .Ctl:
+		for a in it.args do if a == "--wait" do return
+		switch it.args[0] {
+		case "ask", "wait", "events", "run":
+			set_toast(app, fmt.tprintf("%s needs a terminal: use votty ctl", it.args[0]))
+			return
+		}
+		res := ctl_handle(app, it.args)
+		body := strings.trim_space(res.body)
+		if !res.ok {
+			set_toast(app, body if body != "" else "failed")
+		} else if body != "" {
+			set_toast(app, strings.split_lines(body, context.temp_allocator)[0])
+		}
+	}
+}
+
+palette_key :: proc(app: ^App, key: i32, m: term.Mods) {
+	p := &app.pal
+	app.dirty = true
+	switch key {
+	case glfw.KEY_ESCAPE:
+		p.open = false
+	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
+		list := items(app)
+		p.open = false
+		if len(list) > 0 do run_item(app, list[clamp(p.sel, 0, len(list) - 1)])
+	case glfw.KEY_DOWN, glfw.KEY_TAB:
+		p.sel += 1
+	case glfw.KEY_UP:
+		p.sel = max(p.sel - 1, 0)
+	case glfw.KEY_BACKSPACE:
+		n := len(p.query)
+		for n > 0 {
+			n -= 1
+			if p.query[n] & 0xc0 != 0x80 do break
+		}
+		resize(&p.query, n)
+		p.sel = 0
+	}
+}
+
+palette_char :: proc(app: ^App, ch: rune) {
+	if !unicode.is_print(ch) do return
+	b, n := utf8.encode_rune(ch)
+	append(&app.pal.query, ..b[:n])
+	app.pal.sel = 0
+	app.dirty = true
+}
+
+draw_palette :: proc(app: ^App, w, h: int) {
+	p := &app.pal
+	if !p.open do return
+	r := &app.r
+	f := &app.f
+	u := ui(app)
+	e := ease_out(f32((fx_now() - p.t0) / 0.18)) if animate(app) else 1
+	if e < 1 do app.dirty = true
+	push_rect(r, 0, 0, f32(w), f32(h), pack(0x000000, 0.35 * e))
+	flush_rects(r, .Solid)
+	list := items(app)
+	p.sel = clamp(p.sel, 0, max(len(list) - 1, 0))
+	rows := min(len(list), 10)
+	lh := f32(f.cell_h) + 10
+	pw := min(f32(w) * 0.6, f32(f.cell_w * 90))
+	ph := lh * f32(rows) + lh + 26
+	px := (f32(w) - pw) / 2
+	py := f32(h) * 0.16 - 8 * (1 - e)
+	push_rect(r, px, py, pw, ph, pack(u.card, e))
+	push_rect(r, px + 1, py + lh + 12, pw - 2, 1, pack(u.line, e))
+	box(r, px, py, pw, ph, pack(u.cyan, e))
+	first := max(p.sel - rows + 1, 0)
+	for i in 0 ..< rows {
+		if first + i != p.sel do continue
+		push_rect(r, px + 1, py + lh + 18 + lh * f32(i), pw - 2, lh, pack(list[first + i].color, e))
+	}
+	flush_rects(r, .Solid)
+	q := string(p.query[:])
+	nx := draw_text(r, f, px + 22, py + 15, "›", pack(u.cyan, e))
+	if q == "" {
+		draw_text(r, f, nx + f32(f.cell_w), py + 15, "go to a node, run an action, add a task, or > ctl command", pack(u.faint, e), px + pw - 20)
+	} else {
+		cx := draw_text(r, f, nx + f32(f.cell_w), py + 15, q, pack(u.fg, e), px + pw - 20)
+		if app.blink_on {
+			push_rect(r, cx + 1, py + 15, f32(f.cell_w), f32(f.cell_h), pack(u.fg, 0.8 * e))
+			flush_rects(r, .Solid)
+		}
+	}
+	for i in 0 ..< rows {
+		it := list[first + i]
+		y := py + lh + 18 + lh * f32(i) + 5
+		hx := px + pw - 24 - f32(text_width(f, it.hint))
+		on := first + i == p.sel
+		bx := draw_text(r, f, px + 22, y, "▌", pack(u.bg if on else it.color, e))
+		draw_text(r, f, bx + 4, y, it.label, pack(u.bg if on else u.fg, e), hx - 12)
+		draw_text(r, f, hx, y, it.hint, pack(u.bg if on else u.faint, e))
+	}
+	if len(list) == 0 do draw_text(r, f, px + 22, py + lh + 23, "nothing matches", pack(u.faint, e))
+	flush_glyphs(r, f)
+}

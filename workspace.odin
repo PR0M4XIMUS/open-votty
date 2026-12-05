@@ -48,6 +48,8 @@ Workspace :: struct {
 	agent:     bool, // panes get the votty-sh $SHELL so commands show up in a runs node
 	agent_at:  Agent_State, // reported by the agent's own hooks
 	turn_at:   time.Tick,
+	turn_time: time.Time,
+	fx:        Node_Fx,
 	tokens:    int, // the agent's session so far: input, output and cache writes
 }
 
@@ -503,6 +505,7 @@ remove_pane :: proc(app: ^App, p: ^Pane) {
 				}
 			}
 			if len(ws.tabs) == 0 {
+				ghost(app, ws)
 				if app.ov.sel == ws do app.ov.sel = nil
 				emit_event(app, "closed", ws)
 				remove_edges(app, ws.id)
@@ -655,37 +658,58 @@ Tab_Hit :: struct {
 
 draw_tab_bar :: proc(app: ^App) {
 	clear(&app.tab_hits)
+	clear(&app.dot_hits)
 	if !show_tab_bar(app) do return
 	r := &app.r
 	f := &app.f
+	u := ui(app)
 	fw, _ := glfw.GetFramebufferSize(app.win)
 	h := f32(bar_height(app))
-	push_rect(r, 0, 0, f32(fw), h, pack(0x25272c, 1))
 	ws := cur_space(app)
+	acc := accent(u, ws.id)
+	push_rect(r, 0, 0, f32(fw), h, pack(u.head, 1))
+	push_rect(r, 0, h - 1, f32(fw), 1, pack(u.line, 1))
+	flush_rects(r, .Solid)
 	labels := make([dynamic]string, context.temp_allocator)
 	for t, i in ws.tabs {
 		title := "shell"
 		if t.focus != nil && len(t.focus.pane.vt.title) > 0 do title = string(t.focus.pane.vt.title[:])
 		if len(title) > 24 do title = title[:24]
-		append(&labels, fmt.tprintf(" %d %s ", i + 1, title))
+		append(&labels, fmt.tprintf("  %d %s  ", i + 1, title))
 	}
-	space := fmt.tprintf(" %s  %d/%d ", string(ws.name[:]), app.space + 1, len(app.spaces))
+	// on the right: one dot per node in its state's color, the current one ringed
+	d := f32(f.cell_h) * 0.42
+	gap := d * 1.25
+	name := string(ws.name[:])
+	right := f32(text_width(f, name)) + 16 + f32(len(app.spaces)) * (d + gap)
+	sx := f32(fw) - right
 	x: f32 = 0
 	for l, i in labels {
 		w := f32(text_width(f, l))
-		if i == ws.cur do push_rect(r, x, 0, w, h, pack(0x3d4350, 1))
+		if i == ws.cur do push_rect(r, x, 0, w, h, pack(acc, 1))
 		append(&app.tab_hits, Tab_Hit{x, x + w, i})
 		x += w + 1
 	}
-	sx := f32(int(fw) - text_width(f, space))
-	push_rect(r, sx, 0, f32(text_width(f, space)), h, pack(0x34495e, 1))
+	dx := sx
+	now := app.fx.now
+	for sp, i in app.spaces {
+		cx, cy := dx + d / 2, h / 2
+		c := fx_color(&sp.fx)
+		if sp.fx.seen == .Idle do c = u.faint
+		if sp.attention && app.blink_on do c = u.yellow
+		if ping := f32(now - sp.fx.ping); ping >= 0 && ping < 0.3 do c = accent(u, sp.id)
+		push_rect(r, cx - d / 2, cy - d / 2, d, d, pack(c, 1))
+		if sp == ws do push_rect(r, cx - d / 2, cy + d / 2 + 2, d, 2, pack(acc, 1))
+		append(&app.dot_hits, Tab_Hit{dx - gap / 2, dx + d + gap / 2, i})
+		dx += d + gap
+	}
 	flush_rects(r, .Solid)
 	x = 0
 	for l, i in labels {
-		color := pack(0xffffff, 1) if i == ws.cur else pack(0x9099a8, 1)
+		color := pack(u.bg, 1) if i == ws.cur else pack(u.dim, 1)
 		x = draw_text(r, f, x, 2, l, color, sx) + 1
 	}
-	draw_text(r, f, sx, 2, space, pack(0xd0d8e0, 1))
+	draw_text(r, f, dx + 6, 2, name, pack(acc, 1))
 	flush_glyphs(r, f)
 }
 
@@ -702,7 +726,7 @@ draw_borders :: proc(app: ^App) {
 	}
 	// gaps between panes double as dividers
 	f := t.focus
-	c := pack(0x5577aa, 1)
+	c := pack(accent(ui(app), cur_space(app).id), 1)
 	push_rect(r, f32(f.x), f32(f.y), f32(f.w), 1, c)
 	push_rect(r, f32(f.x), f32(f.y + f.h - 1), f32(f.w), 1, c)
 	push_rect(r, f32(f.x), f32(f.y), 1, f32(f.h), c)

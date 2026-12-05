@@ -74,6 +74,7 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl watch NODE [--quiet 10m] [--max 30m] [--repeat 3] [--tokens N] [--off]`" + ` | flag the node as stuck when it is busy but silent, a command runs too long, the same command keeps failing, or its agent goes over a token budget (its tools are refused from then on) |
 | ` + "`votty ctl review NODE [--base BRANCH]`" + ` | open a node paging the node's changes since it left BRANCH |
 | ` + "`votty ctl snapshot NODE FILE.png`" + ` | save a picture of the node; useful when a TUI or image is easier to see than to read |
+| ` + "`votty ctl screenshot FILE.png`" + ` | save a picture of the whole window as the user sees it, overview included |
 | ` + "`votty ctl tag NODE TAG...` / `untag`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them in send, paste and notify |
 | ` + "`votty ctl board set KEY TEXT` / `get KEY` / `rm KEY` / `list`" + ` | a shared board for plans and decisions, shown on the overview |
 | ` + "`votty ctl link FROM TO pipe|pipe-fail` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |

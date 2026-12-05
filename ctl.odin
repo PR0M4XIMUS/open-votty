@@ -521,6 +521,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   rules [--json] | off ID                list or drop rules
   notify NODE TEXT                       flag a node as needing attention
   snapshot NODE FILE.png                 save a picture of the node, for agents that read images
+  screenshot FILE.png                    save a picture of the whole window as it is now
   tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
                                          and notify, and list --tag TAG filters
   board set KEY TEXT | get KEY | rm KEY | list [--json]
@@ -634,6 +635,10 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
 	case "run":
 		return run_request(app, args[:])
+	case "screenshot":
+		if len(args) < 1 || !strings.has_suffix(args[0], ".png") do return fail("usage: screenshot FILE.png")
+		if err := screenshot(app, args[0]); err != "" do return fail("%s", err)
+		return done(args[0])
 	case "task":
 		return task_command(app, &args, as_json)
 	case "on", "off", "rules":
@@ -852,6 +857,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			ws.agent_at = .Working
 			ws.attention, ws.has_exit = false, false
 			ws.turn_at = time.tick_now()
+			ws.turn_time = time.now()
 			emit_event(app, "started", ws)
 		case "PreToolUse":
 			ws.agent_at = .Working
@@ -869,6 +875,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			ws.exit_code, ws.has_exit = 0, true
 			ws.finished += 1
 			ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0
+			if ws.turn_time != {} do record_command(ws, "agent turn", ws.turn_time, ws.duration, 0)
 			set_note(ws, "turn finished")
 			if n, nok := strconv.parse_int(text, 10); nok do ws.tokens = n
 			if dir := node_dir(ws); git_branch(dir) != "" do checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
@@ -1143,6 +1150,12 @@ ctl_encode :: proc(args: []string) -> string {
 // rewrites what only the caller can resolve: relative files, team files and self
 ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 	args := argv
+	if len(args) > 1 && args[0] == "screenshot" && !strings.has_prefix(args[1], "/") {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		fixed := make([]string, 2, context.temp_allocator)
+		fixed[0], fixed[1] = args[0], fmt.tprintf("%s/%s", cwd, args[1])
+		args = fixed
+	}
 	if len(args) > 2 && args[0] == "snapshot" && !strings.has_prefix(args[2], "/") {
 		// the file is relative to the caller, not to votty
 		// the file does not exist yet, so join instead of resolving it

@@ -81,6 +81,16 @@ on_key :: proc "c" (w: glfw.WindowHandle, key, scancode, action, mods: i32) {
 	if key == glfw.KEY_LEFT_CONTROL || key == glfw.KEY_RIGHT_CONTROL do update_hover(app)
 	if action == glfw.RELEASE do return
 	app.skip_char = false
+	if lookup_binding(&app.cfg, key, m) == .Palette {
+		palette_toggle(app)
+		app.skip_char = true
+		return
+	}
+	if app.pal.open {
+		palette_key(app, key, m)
+		return
+	}
+	if app.ov.open && app.ov.cam_then != .None do cam_finish(app)
 	if app.ov.open {
 		overview_key(app, key, m)
 		if !app.ov.renaming do app.skip_char = true
@@ -114,6 +124,10 @@ on_char :: proc "c" (w: glfw.WindowHandle, ch: rune) {
 	context = app.ctx
 	if app.skip_char {
 		app.skip_char = false
+		return
+	}
+	if app.pal.open {
+		palette_char(app, ch)
 		return
 	}
 	if app.ov.open {
@@ -319,6 +333,7 @@ on_mouse_button :: proc "c" (w: glfw.WindowHandle, button, action, mods: i32) {
 	mx, my := mouse_px(app)
 	if action == glfw.PRESS && my < f64(bar_height(app)) {
 		for h in app.tab_hits do if f32(mx) >= h.x0 && f32(mx) < h.x1 do switch_tab(app, h.tab)
+		for h in app.dot_hits do if f32(mx) >= h.x0 && f32(mx) < h.x1 do switch_space(app, h.tab)
 		return
 	}
 	if action == glfw.PRESS && button == glfw.MOUSE_BUTTON_LEFT {
