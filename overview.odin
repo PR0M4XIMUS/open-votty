@@ -43,6 +43,8 @@ Overview :: struct {
 	answering:    bool, // typing a free text answer for the selected node
 	hover:        int, // node under the mouse
 	cam_from:     Cam,
+	roamed:       bool, // the user panned or zoomed, so new nodes do not refit the view
+	fitted:       int, // how many nodes the view was last fitted to
 	cam_to:       Cam,
 	cam_t0:       f64,
 	cam_dur:      f64,
@@ -92,6 +94,8 @@ overview_toggle :: proc(app: ^App) {
 	ov.open = true
 	ov.sel = cur_space(app)
 	ov.drag = .None
+	ov.roamed = false
+	ov.fitted = len(app.spaces)
 	to := fit_cam(app)
 	if cur := cur_space(app); cur != nil {
 		start := cam_fill(app, cur)
@@ -236,7 +240,7 @@ fit_now :: proc(app: ^App) {
 	reserve := f32(app.f.cell_h + 14)
 	side := sidebar_width(app, int(fw))
 	avail := [2]f32{(f32(fw) - side) * 0.9, (f32(fh) - reserve) * 0.88}
-	app.ov.zoom = clamp(min(avail.x / (size.x * app.scale), avail.y / (size.y * app.scale)), 0.3, 1)
+	app.ov.zoom = clamp(min(avail.x / (size.x * app.scale), avail.y / (size.y * app.scale)), 0.3, 1.5)
 	s := ov_scale(app)
 	app.ov.pan = {(f32(fw) - side - size.x * s) / 2 - lo.x * s, (f32(fh) - reserve - size.y * s) / 2 - lo.y * s}
 }
@@ -345,6 +349,7 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		ov.timeline = true
 		ov.timeline_t0 = fx_now()
 	case glfw.KEY_F:
+		ov.roamed = false
 		cam_go(app, fit_cam(app), 0.35)
 	case glfw.KEY_TAB:
 		if len(app.spaces) > 0 {
@@ -467,6 +472,7 @@ overview_motion :: proc(app: ^App) {
 		if ov.sel != nil do ov.sel.pos = ov.grab_pos + d / ov_scale(app)
 	case .Pan:
 		ov.pan = ov.grab_pos + d
+		ov.roamed = true
 	case .None:
 	}
 	app.dirty = true
@@ -479,6 +485,7 @@ overview_scroll :: proc(app: ^App, dy: f64) {
 	mx, my := mouse_px(app)
 	old := ov_scale(app)
 	ov.zoom = clamp(ov.zoom * (1.1 if dy > 0 else 1 / 1.1), 0.3, 2.5)
+	ov.roamed = true
 	k := ov_scale(app) / old
 	// zoom around the mouse
 	ov.pan = {f32(mx) - (f32(mx) - ov.pan.x) * k, f32(my) - (f32(my) - ov.pan.y) * k}

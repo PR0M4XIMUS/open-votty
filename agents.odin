@@ -3,194 +3,107 @@ package main
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 import "core:sys/linux"
 
-AGENTS_BEGIN :: "<!-- votty:begin -->"
-AGENTS_END :: "<!-- votty:end -->"
+// the skill every agent started inside votty gets: claude through a plugin, codex as instructions
+SKILL_MD :: `---
+name: votty
+description: Use inside the votty terminal (VOTTY_NODE is set) to split work across parallel agent nodes on their own git worktrees, run tests, builds and servers in nodes the user can watch, follow workers, ask the user and merge the results. Use it for any task with independent parts, any long running command, or when the user mentions votty, nodes, workers or the overview.
+---
 
-// what `votty ctl init` writes, so coding agents know how to use the terminal they run in
-AGENTS_DOC :: `<!-- votty:begin -->
-## Working inside votty
+# Working in votty
 
-You are running in **votty**, a terminal organised as a graph of *nodes*. Each node is a
-workspace with its own tabs, split panes and shells. The user watches all nodes at once
-on an overview canvas (Ctrl+Shift+Space) that shows a live picture of every node, its
-status, and arrows between related nodes. You can drive all of this with ` + "`votty ctl`" + `.
+You run inside votty, a terminal where every workspace is a node on a canvas. The user watches
+every node live on the overview, with its state: running, done, failed or waiting for them.
+` + "`votty ctl`" + ` drives it. ` + "`self`" + ` is your own node.
 
-### The model
+## Your role
 
-- **Node**: a workspace with a stable id and a name. Address nodes by id or by name;
-  ` + "`self`" + ` is the node you are running in (from ` + "`$VOTTY_NODE`" + `).
-- **Status** of a node, as shown to the user and returned by ` + "`list`/`status`" + `:
-  ` + "`running`" + ` (a command is executing), ` + "`done`" + ` / ` + "`failed`" + ` (the last command exited 0 / non zero),
-  ` + "`waiting`" + ` (something needs the user: a bell, a notification, or ` + "`notify`" + `), ` + "`idle`" + `.
-  Commands are tracked through shell integration (bash, zsh and fish report every
-  command and its exit code) or, for nodes started with a command, by that process exiting.
-- **Edges** between nodes: ` + "`pipe`" + ` sends the source's selection or last command output into
-  the target as a paste (without pressing Enter); ` + "`after`" + ` runs a command in the target when
-  a command in the source succeeds; ` + "`pipe-fail`" + ` pastes the source's output into the target and
-  submits it when a command in the source fails.
-- **Rules** react to events: ` + "`votty ctl on failed tests -- notify self \"tests broke\"`" + `.
-- **Worktrees**: a node can get its own ` + "`git worktree`" + ` and branch, so parallel agents never
-  edit the same checkout.
+- **Worker**: your first message came from another node (it starts with "Task" or says you are a
+  votty worker). Do only that task, in your own directory. Commit your work on your branch when
+  it is done. If you were given a task id, finish with ` + "`votty ctl task done ID --result \"<one line>\"`" + `.
+  Never type into other nodes, never merge.
+- **Lead**: the user talks to you directly. You plan, do small things yourself, and hand
+  independent parts to workers. The steps below are for the lead.
 
-### Running commands where the user can see them
+## Lead playbook
 
-The user wants to watch what you run. Prefer
+1. **Decide.** A change in one place or a few files: do it yourself. Two or more parts that do
+   not touch the same files (API and UI, two modules, code and docs): use workers, at most four.
+2. **Write the plan** where the user sees it: ` + "`votty ctl board set plan \"api: rate limit | ui: settings page\"`" + `.
+3. **Start a worker per part**, each on its own worktree and branch, with the task in its first prompt:
+   ` + "```" + `
+   votty ctl new --bg --name api --worktree feat/api --agent -- claude "You are a votty worker. Task: <what, where, how to check it>. Commit on your branch when done."
+   ` + "```" + `
+   Use ` + "`codex`" + ` instead of ` + "`claude`" + ` when the user asks for it. Name nodes after their part.
+   A new worktree can make the agent ask whether to trust the folder. After starting workers run
+   ` + "`votty ctl wait NAME --idle 3`" + ` and ` + "`votty ctl read NAME --lines 15`" + `. If one asks, ask the user
+   once with ` + "`votty ctl ask self \"The workers ask to trust their worktrees. Accept for them?\" --options yes,no`" + `,
+   and on yes select the trust option in each with ` + "`votty ctl send`" + ` (arrow keys, then ` + "`--enter`" + `).
+4. **Wire the checks.** One node runs the tests; workers feed it and get failures back:
+   ` + "```" + `
+   votty ctl new --bg --name tests --cwd <worktree>
+   votty ctl link api tests after "make test"
+   votty ctl link tests api pipe-fail
+   ` + "```" + `
+5. **Follow them.** ` + "`votty ctl wait NAME --timeout 540`" + ` returns when the worker's turn or command ends;
+   call it again until it is done. ` + "`votty ctl list`" + ` shows every node's state and note.
+   A node in "waiting" needs the user: tell them which one (they jump there with Ctrl+Shift+A).
+   Never run ` + "`votty ctl events`" + `: it streams forever.
+6. **Review.** ` + "`votty ctl status NAME --json`" + ` lists the changed files; read the diff with
+   ` + "`git -C <worktree> diff main...HEAD`" + `. ` + "`votty ctl review NAME`" + ` opens it for the user.
+7. **Merge only with consent.** ` + "`votty ctl ask self \"Merge feat/api into main?\" --options yes,no`" + `,
+   and on yes ` + "`votty ctl merge NAME --yes`" + `. It refuses uncommitted work; have the worker commit.
+8. **Report** in a few lines what each worker did and what is merged.
 
-` + "```" + `
-votty run -- <command> [args...]
-` + "```" + `
+## Running things
 
-over running a command directly. It runs the command in your node's *runs* node (a tab per
-command, kept with its result), streams the output back to you as it happens, and exits with
-the command's own status, so it is a drop-in replacement. Terminal colors are stripped from
-what you receive. If you are interrupted or time out, the command is stopped too.
+- Builds, test suites and servers go in their own node, never in yours:
+  ` + "`votty ctl new --bg --name server -- npm run dev`" + `, then ` + "`votty ctl read server --lines 20`" + `.
+- A one-off command the user should see: ` + "`votty run -- make test`" + ` (output and exit status come back to you).
+- Interactive programs: start them in a node, drive them with ` + "`votty ctl send NODE TEXT --enter`" + `,
+  read them with ` + "`votty ctl read NODE --lines N`" + `.
 
-Nodes started as agents (` + "`votty ctl new --agent`" + ` or ` + "`agent`" + ` in a team file) do this for you:
-their ` + "`$SHELL`" + ` is votty's shim, so every ` + "`$SHELL -c`" + ` your tools run already shows up in the
-runs node. In such a node you do not need ` + "`votty run`" + ` at all.
+## Rules
 
-### Commands
+- Only type into nodes you started. ` + "`votty ctl list`" + ` shows the user's own nodes too.
+- Ask with ` + "`votty ctl ask`" + ` before anything hard to undo: merges, closing nodes with work, deploys.
+- Close workers once their branch is merged: ` + "`votty ctl close NAME`" + `.
 
-| command | what it does |
+## Commands
+
+| command | does |
 |---|---|
-| ` + "`votty run [--node NAME] [--title T] -- CMD...`" + ` | run a command visibly in a runs node and mirror its output and exit status |
-| ` + "`votty ctl list [--json]`" + ` | every node: id, name, status, exit, program, branch, cwd, note |
-| ` + "`votty ctl status NODE [--json]`" + ` | one node; json adds idle_ms, duration_ms and a read cursor |
-| ` + "`votty ctl new [--name N] [--cwd D] [--bg] [--worktree [BRANCH]] [-- CMD...]`" + ` | open a node, prints its id |
-| ` + "`votty ctl send NODE TEXT [--enter] [--wait]`" + ` | type into a node; ` + "`--wait`" + ` returns when that command finishes and exits with its status |
-| ` + "`votty ctl paste NODE TEXT`" + ` | bracketed paste (safe for multi-line text) |
-| ` + "`votty ctl read NODE --last`" + ` | only the output of the last finished command |
-| ` + "`votty ctl read NODE --lines N`" + ` | the last N lines up to the cursor |
-| ` + "`votty ctl read NODE --since CURSOR --json`" + ` | lines produced after a cursor, plus the next cursor |
-| ` + "`votty ctl wait NODE [--idle S] [--timeout S]`" + ` | until the next command finishes, or the node is quiet for S seconds |
-| ` + "`votty ctl notify NODE TEXT`" + ` | mark a node as waiting for the user, with a message |
-| ` + "`votty ctl ask NODE QUESTION [--options A,B,C] [--timeout S]`" + ` | block until the user answers; prints the answer (non zero exit on timeout) |
-| ` + "`votty ctl answer NODE TEXT|N`" + ` | answer another node's pending question |
-| ` + "`votty ctl history NODE [--limit N] [--json]`" + ` | commands the node ran, with start time, duration and exit code |
-| ` + "`votty ctl watch NODE [--quiet 10m] [--max 30m] [--repeat 3] [--tokens N] [--off]`" + ` | flag the node as stuck when it is busy but silent, a command runs too long, the same command keeps failing, or its agent goes over a token budget (its tools are refused from then on) |
-| ` + "`votty ctl review NODE [--base BRANCH]`" + ` | open a node paging the node's changes since it left BRANCH |
-| ` + "`votty ctl snapshot NODE FILE.png`" + ` | save a picture of the node; useful when a TUI or image is easier to see than to read |
-| ` + "`votty ctl screenshot FILE.png`" + ` | save a picture of the whole window as the user sees it, overview included |
-| ` + "`votty ctl tag NODE TAG...` / `untag`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them in send, paste and notify |
-| ` + "`votty ctl board set KEY TEXT` / `get KEY` / `rm KEY` / `list`" + ` | a shared board for plans and decisions, shown on the overview |
-| ` + "`votty ctl link FROM TO pipe|pipe-fail` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
-| ` + "`votty ctl on EVENT NODE|@TAG|* [--max N] -- COMMAND...`" + ` | run a ctl command on an event; ` + "`ok`/`failed`" + ` match finished commands; ` + "`{node} {name} {text} {exit} {last}`" + ` are filled in |
-| ` + "`votty ctl rules` / `off ID`" + ` | list or drop rules |
-| ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
-| ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
-| ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
-| ` + "`votty ctl task add TEXT [--tag T] [--after ID,ID]`" + ` | queue a task; a tagged task is pasted into the next idle agent node with that tag |
-| ` + "`votty ctl task list` / `claim NODE` / `done ID [--result T]` / `fail ID` / `rm ID`" + ` | follow, take and close tasks; run ` + "`task done`" + ` when you finish one you were given |
-| ` + "`votty ctl merge NODE [--into BRANCH] [--keep]`" + ` | after the user approves, merge the node's worktree branch, close the node and drop the worktree |
-| ` + "`votty ctl checkpoints NODE` / `checkpoint NODE [LABEL]` / `rollback NODE N`" + ` | snapshots of the working tree, taken after every agent turn; rollback is itself undoable |
-| ` + "`votty ctl hooks [FILE]`" + ` | install Claude Code hooks so a node shows when its agent works, waits or finished a turn |
-| ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
-
-The same commands are typed MCP tools through ` + "`votty mcp`" + ` (` + "`claude mcp add votty -- votty mcp`" + `).
-Use ` + "`TEXT -`" + ` with send or paste to read the text from stdin. All commands exit non zero on
-failure and print the reason.
-
-### How to work well here
-
-1. **Keep your own terminal free.** Run builds, test suites, servers and anything long in
-   their own node, then come back for the result:
-   ` + "`votty ctl new --bg --name tests`" + ` once, then
-   ` + "`votty ctl send tests 'make test' --enter --wait && votty ctl read tests --last`" + `.
-2. **Read narrowly.** Prefer ` + "`read --last`" + ` (one command's output) or ` + "`read --since`" + ` (only new
-   lines) over reading whole screens. For a long running server, remember the cursor from
-   ` + "`status NODE --json`" + ` and later ask ` + "`read NODE --since CURSOR --json`" + ` for what is new.
-3. **Ask instead of guessing.** For a decision, run
-   ` + "`votty ctl ask self \"<question>\" --options yes,no`" + ` and act on what it prints. The user
-   sees the question on your node and answers with one key. Use ` + "`notify self`" + ` when you only
-   need attention and will stop anyway.
-4. **Parallel work gets worktrees.** For independent tasks, open a node per task with
-   ` + "`--worktree <branch>`" + ` and give each its own agent or command. Merge through git, never by
-   editing another node's checkout.
-5. **Interactive programs are fine.** Start a REPL or TUI in its own node, drive it with
-   ` + "`send`" + ` (use ` + "`--enter`" + ` to submit) and observe it with ` + "`read`" + `. Use
-   ` + "`wait --idle 2`" + ` to let it settle when there is no shell prompt to wait for.
-6. **Do not type into nodes you did not create** unless the user asked; other nodes may be
-   the user's own shells or other agents mid-task. ` + "`list`" + ` shows what each node runs.
-7. **Share state on the board, not in chat logs.** Put the plan, decisions and hand-offs in
-   ` + "`votty ctl board set`" + ` so every node and the user see the same thing.
-8. **Check before you claim.** ` + "`history self --json`" + ` lists what actually ran and how it exited;
-   ` + "`status NODE --json`" + ` includes the branch's changes (files, insertions, deletions).
-
-### Team files
-
-A team file sets up a whole workflow with one ` + "`votty ctl up team.votty`" + `:
-
-` + "```" + `
-# node NAME [cwd=DIR] [worktree[=BRANCH]] [agent] [tag=A,B] [watch=10m] [max=30m] [repeat=3] [tokens=N] [-- COMMAND...]
-node planner
-node backend  worktree=feat/api  agent tag=workers watch=10m repeat=3 -- claude
-node frontend worktree=feat/ui   agent tag=workers watch=10m repeat=3 -- claude
-node tests    cwd=.
-node server   cwd=. -- make run
-# link FROM TO pipe | pipe-fail | after COMMAND...
-link backend  tests after make test
-link frontend tests after make test
-link tests    planner pipe
-# on EVENT NODE|@TAG|* [max=N] COMMAND...
-on stuck @workers notify planner "{name} is stuck: {text}"
-on failed tests max=5 paste backend "tests failed: {last}" --enter
-focus planner
-` + "```" + `
-
-Paths are relative to the team file. Running ` + "`up`" + ` again reuses nodes that already exist.
-
-### Patterns
-
-- **Orchestrator and workers**: one agent splits the task, opens a worktree node per part,
-  starts a worker agent in each, follows ` + "`votty ctl events`" + ` and reviews finished branches.
-- **Test gate**: ` + "`link worker tests after make test`" + ` makes every successful worker command
-  start the test suite; ` + "`wait tests`" + ` gives the verdict.
-- **Reviewer**: ` + "`link coder reviewer pipe`" + `, then the coder (or the user, Ctrl+Shift+S) sends
-  its diff or output straight into the reviewer's prompt.
-- **Babysitter**: a script loops on ` + "`votty ctl events`" + ` and calls ` + "`notify`" + ` or restarts a node
-  when something fails; ` + "`stuck`" + ` events come from watched nodes.
-- **Approval gate**: before anything irreversible (deploys, migrations, force pushes) the agent
-  runs ` + "`votty ctl ask self ...`" + ` and only proceeds on the expected answer.
-- **Review before merge**: when a worker finishes, ` + "`votty ctl review worker`" + ` opens its diff for
-  the user; a reviewer agent can read the same with ` + "`read --lines`" + `.
-- **Broadcast**: ` + "`votty ctl send @workers 'git pull --rebase' --enter`" + ` keeps every worker current.
-<!-- votty:end -->
+| ` + "`list`" + ` / ` + "`status NODE [--json]`" + ` | nodes, state, note, branch, changes |
+| ` + "`new [--name N] [--cwd D] [--bg] [--worktree BRANCH] [--agent] [-- CMD...]`" + ` | open a node, prints its id |
+| ` + "`send NODE TEXT [--enter] [--wait]`" + ` / ` + "`paste NODE TEXT`" + ` | type into a node |
+| ` + "`read NODE --last`" + ` / ` + "`read NODE --lines N`" + ` | its last command's output, or its screen |
+| ` + "`wait NODE [--idle S] [--timeout S]`" + ` | until its next command or agent turn ends |
+| ` + "`history NODE`" + ` | commands and turns it ran, with exit codes |
+| ` + "`link FROM TO after CMD`" + ` / ` + "`pipe`" + ` / ` + "`pipe-fail`" + `, ` + "`unlink FROM [TO]`" + ` | edges between nodes |
+| ` + "`task add TEXT --tag T`" + ` / ` + "`task list`" + ` / ` + "`task done ID`" + ` | a queue that idle agents tagged T take from |
+| ` + "`tag NODE TAG`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them |
+| ` + "`board set KEY TEXT`" + ` | notes on the overview for the user and every node |
+| ` + "`ask NODE QUESTION --options A,B`" + ` / ` + "`notify NODE TEXT`" + ` | get the user |
+| ` + "`review NODE`" + ` / ` + "`merge NODE --yes`" + ` / ` + "`checkpoints NODE`" + ` / ` + "`rollback NODE N`" + ` | git |
+| ` + "`close NODE`" + ` / ` + "`rename NODE NAME`" + ` / ` + "`focus NODE`" + ` | housekeeping |
 `
 
-// writes the votty section to the end of AGENTS.md, replacing an earlier one
-agents_init :: proc(args: []string) -> int {
-	path := args[0] if len(args) > 0 else "AGENTS.md"
-	old, _ := os.read_entire_file(path, context.temp_allocator)
-	text := string(old)
-	sb := strings.builder_make(context.temp_allocator)
-	a := strings.index(text, AGENTS_BEGIN)
-	b := strings.index(text, AGENTS_END)
-	action := "added votty section to"
-	if a >= 0 && b > a {
-		strings.write_string(&sb, text[:a])
-		strings.write_string(&sb, AGENTS_DOC)
-		after := text[b + len(AGENTS_END):]
-		strings.write_string(&sb, strings.trim_left(after, "\n"))
-		action = "updated votty section in"
-	} else {
-		strings.write_string(&sb, text)
-		if len(text) > 0 && !strings.has_suffix(text, "\n") do strings.write_byte(&sb, '\n')
-		if len(text) > 0 do strings.write_byte(&sb, '\n')
-		strings.write_string(&sb, AGENTS_DOC)
-	}
-	if os.write_entire_file(path, transmute([]u8)strings.to_string(sb)) != nil {
-		fmt.eprintln("votty ctl: cannot write", path)
-		return 1
-	}
-	fmt.println(action, path)
-	return 0
-}
+// codex runs shell commands in a sandbox that cannot reach the votty socket
+CODEX_NOTE :: "# votty in Codex\n\nYour shell sandbox cannot reach votty, so `votty ctl` fails there. Use the votty MCP tools instead: each command below is a tool with the same name and arguments (list, status, new, send, read, wait, link, task_add, board_set, ask, review, merge, close and the rest).\n\n"
+
+SESSION_NOTE :: "You run inside the votty terminal, where the user watches every node live. Always run tests, builds and other commands the user would want to see with `votty run -- <command>` instead of directly: it runs them in your node's runs node and gives you the output and exit status. Start servers and watchers in their own node with `votty ctl new --bg --name server -- <command>` and read them with `votty ctl read server --lines 20`. Load the votty skill before splitting work across workers."
 
 HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd"}
+
+// subcommands that are not a session, so they run untouched
+CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|purge|respawn|rm|setup-token|stop|ultrareview|update"
+CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help"
+
+// read only votty commands claude may run without asking
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8
@@ -199,60 +112,65 @@ self_exe :: proc() -> string {
 	return strings.clone(string(buf[:n]), context.temp_allocator)
 }
 
+// the first program called name on PATH that is not one of the wrappers
 @(private = "file")
-is_votty_group :: proc(g: json.Value) -> bool {
-	obj, _ := g.(json.Object)
-	list, _ := obj["hooks"].(json.Array)
-	for h in list {
-		ho, _ := h.(json.Object)
-		cmd, _ := ho["command"].(json.String)
-		if strings.contains(cmd, " ctl hook ") do return true
-	}
-	return false
+find_real :: proc(name, bin: string) -> string {
+	return fmt.tprintf(
+		"real=; IFS=:; for d in $PATH; do [ \"$d\" = '%s' ] && continue; [ -x \"$d/%s\" ] && {{ real=$d/%s; break; }}; done; unset IFS\n[ -n \"$real\" ] || {{ echo 'votty: %s is not installed' >&2; exit 127; }}\n",
+		bin, name, name, name,
+	)
 }
 
-// adds Claude Code hooks that report the agent's state to its node, replacing earlier ones
-hooks_install :: proc(args: []string) -> int {
-	path := args[0] if len(args) > 0 else ".claude/settings.local.json"
-	root := make(json.Object, context.temp_allocator)
-	if data, err := os.read_entire_file(path, context.temp_allocator); err == nil && strings.trim_space(string(data)) != "" {
-		v, perr := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
-		obj, ok := v.(json.Object)
-		if perr != nil || !ok {
-			fmt.eprintln("votty ctl: not a json object:", path)
-			return 1
-		}
-		root = obj
-	}
-	hooks, _ := root["hooks"].(json.Object)
-	if hooks == nil do hooks = make(json.Object, context.temp_allocator)
+// writes the claude plugin, the codex instructions and wrappers that start both with them;
+// returns the wrappers' directory, which goes first on every pane's PATH
+agent_kit :: proc() -> string {
+	dir := integration_dir()
 	exe := self_exe()
-	for ev in HOOK_EVENTS {
-		groups := make(json.Array, context.temp_allocator)
-		if old, ok := hooks[ev].(json.Array); ok do for g in old do if !is_votty_group(g) do append(&groups, g)
-		h := make(json.Object, context.temp_allocator)
-		h["type"] = json.String("command")
-		h["command"] = json.String(fmt.tprintf("%s ctl hook %s", exe, ev))
-		list := make(json.Array, context.temp_allocator)
-		append(&list, h)
-		g := make(json.Object, context.temp_allocator)
-		g["hooks"] = list
-		append(&groups, g)
-		hooks[ev] = groups
+	bin := fmt.tprintf("%s/bin", dir)
+	plugin := fmt.tprintf("%s/claude-plugin", dir)
+	for d in ([]string{bin, plugin, fmt.tprintf("%s/.claude-plugin", plugin), fmt.tprintf("%s/skills", plugin), fmt.tprintf("%s/skills/votty", plugin), fmt.tprintf("%s/hooks", plugin)}) {
+		os.make_directory(d, USER_ONLY)
 	}
-	root["hooks"] = hooks
-	data, merr := json.marshal(json.Value(root), {pretty = true, use_spaces = true, spaces = 2}, context.temp_allocator)
-	if merr != nil {
-		fmt.eprintln("votty ctl: cannot encode settings")
-		return 1
+	write_if_changed(fmt.tprintf("%s/.claude-plugin/plugin.json", plugin), "{\"name\": \"votty\", \"description\": \"Work with votty nodes, workers and the overview\", \"version\": \"1.0.0\"}\n")
+	write_if_changed(fmt.tprintf("%s/skills/votty/SKILL.md", plugin), SKILL_MD)
+	hooks := strings.builder_make(context.temp_allocator)
+	strings.write_string(&hooks, "{\"hooks\": {")
+	for ev, i in HOOK_EVENTS {
+		fmt.sbprintf(&hooks, "%s\"%s\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"'%s' ctl hook %s\"}}]}}]", ", " if i > 0 else "", ev, exe, ev)
 	}
-	os.make_directory_all(filepath.dir(path))
-	if os.write_entire_file(path, data) != nil {
-		fmt.eprintln("votty ctl: cannot write", path)
-		return 1
+	strings.write_string(&hooks, "}}\n")
+	write_if_changed(fmt.tprintf("%s/hooks/hooks.json", plugin), strings.to_string(hooks))
+	allow := strings.builder_make(context.temp_allocator)
+	strings.write_string(&allow, "{\"permissions\": {\"allow\": [")
+	for c, i in CLAUDE_ALLOWED do fmt.sbprintf(&allow, "%s\"Bash(votty ctl %s:*)\"", ", " if i > 0 else "", c)
+	strings.write_string(&allow, "]}}\n")
+	settings := fmt.tprintf("%s/claude-settings.json", dir)
+	write_if_changed(settings, strings.to_string(allow))
+	codex_md := fmt.tprintf("%s/codex-instructions.md", dir)
+	skill := SKILL_MD
+	write_if_changed(codex_md, strings.concatenate({CODEX_NOTE, skill[strings.index(skill[3:], "---") + 7:]}, context.temp_allocator))
+
+	claude := fmt.tprintf(
+		"#!/bin/sh\n%scase \"$1\" in %s) exec \"$real\" \"$@\";; esac\nexec \"$real\" --plugin-dir '%s' --settings '%s' \"$@\"\n",
+		find_real("claude", bin), CLAUDE_TOOLS, plugin, settings,
+	)
+	approve := strings.builder_make(context.temp_allocator)
+	for t in CODEX_ALLOWED do fmt.sbprintf(&approve, "-c 'mcp_servers.votty.tools.%s.approval_mode=\"approve\"' ", t)
+	codex := fmt.tprintf(
+		"#!/bin/sh\n%scase \"$1\" in %s) exec \"$real\" \"$@\";; esac\nreport() {{ [ -n \"$VOTTY_NODE\" ] && '%s' ctl agent \"$VOTTY_NODE\" \"$1\" </dev/null >/dev/null 2>&1; }}\ntrap '' INT\nreport Screen\n\"$real\" -c \"developer_instructions='''$(cat '%s')'''\" -c 'tui.notifications=[\"approval-requested\"]' -c check_for_update_on_startup=false -c \"mcp_servers.votty.command='%s'\" -c 'mcp_servers.votty.args=[\"mcp\"]' -c 'mcp_servers.votty.env_vars=[\"VOTTY_SOCKET\",\"VOTTY_NODE\"]' -c 'mcp_servers.votty.tool_timeout_sec=600' %s\"$@\"\ns=$?\nreport SessionEnd\nexit $s\n",
+		find_real("codex", bin), CODEX_TOOLS, exe, codex_md, exe, strings.to_string(approve),
+	)
+	for w in ([][2]string{{"claude", claude}, {"codex", codex}}) {
+		path := fmt.tprintf("%s/%s", bin, w[0])
+		write_if_changed(path, w[1])
+		os.chmod(path, {.Read_User, .Write_User, .Execute_User})
 	}
-	fmt.println("added votty hooks to", path)
-	return 0
+	link := fmt.tprintf("%s/votty", bin)
+	if target, _ := os.read_link(link, context.temp_allocator); target != exe {
+		os.remove(link)
+		os.symlink(exe, link)
+	}
+	return bin
 }
 
 // votty ctl hook EVENT: what a Claude Code hook runs; it never fails the agent
@@ -264,6 +182,9 @@ hook_client :: proc(args: []string) -> int {
 	in_obj, _ := v.(json.Object)
 	text: json.String
 	switch args[0] {
+	case "SessionStart":
+		// stdout of this hook becomes part of Claude's context
+		fmt.println(SESSION_NOTE)
 	case "PreToolUse":
 		text, _ = in_obj["tool_name"].(json.String)
 	case "Notification":

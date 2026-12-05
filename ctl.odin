@@ -547,9 +547,6 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          read or change settings live; --save writes the file
   config path | check [FILE] | init [--force] | themes
                                          these work without a running votty
-  init [FILE]                            describe votty to agents at the end of AGENTS.md
-  hooks [FILE]                           add Claude Code hooks that report an agent's state to its
-                                         node (default .claude/settings.local.json)
 also: votty run [--node NAME] [--title T] -- CMD...   run a command where the user can watch it
       votty mcp                          these commands as MCP tools on stdio`
 
@@ -849,45 +846,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return done()
 	case "agent":
 		if len(rest) < 1 do return fail("usage: agent NODE EVENT [TEXT]")
-		text := strings.join(rest[1:], " ", context.temp_allocator)
-		switch rest[0] {
-		case "SessionStart":
-			ws.agent_at = .Idle
-		case "UserPromptSubmit":
-			ws.agent_at = .Working
-			ws.attention, ws.has_exit = false, false
-			ws.turn_at = time.tick_now()
-			ws.turn_time = time.now()
-			emit_event(app, "started", ws)
-		case "PreToolUse":
-			ws.agent_at = .Working
-			if over_budget(ws) do return fail("token budget exceeded: %d used of %d. Stop and report to the user.", ws.tokens, ws.watch.tokens)
-			set_note(ws, text)
-			emit_event(app, "tool", ws, text)
-		case "Notification":
-			set_note(ws, text)
-			ws.attention = true
-			emit_event(app, "attention", ws, text)
-			if !app.focused do glfw.RequestWindowAttention(app.win)
-		case "Stop":
-			ws.agent_at = .Idle
-			ws.attention = false
-			ws.exit_code, ws.has_exit = 0, true
-			ws.finished += 1
-			ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0
-			if ws.turn_time != {} do record_command(ws, "agent turn", ws.turn_time, ws.duration, 0)
-			set_note(ws, "turn finished")
-			if n, nok := strconv.parse_int(text, 10); nok do ws.tokens = n
-			if dir := node_dir(ws); git_branch(dir) != "" do checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
-			watch_tokens(app, ws)
-			emit_event(app, "finished", ws)
-			run_after_edges(app, ws, 0)
-		case "SessionEnd":
-			ws.agent_at = .None
-		case:
-			return fail("unknown agent event %q", rest[0])
-		}
-		return done()
+		return agent_event(app, ws, rest[0], strings.join(rest[1:], " ", context.temp_allocator))
 	case "checkpoint":
 		label := strings.join(rest, " ", context.temp_allocator) if len(rest) > 0 else "manual"
 		sha, ok := checkpoint(node_dir(ws), ws.id, label)
@@ -1232,10 +1191,6 @@ ctl_exchange :: proc(fd: posix.FD, args: []string, streaming: bool) -> string {
 ctl_client :: proc(argv: []string) -> int {
 	if len(argv) > 0 {
 		switch argv[0] {
-		case "init":
-			return agents_init(argv[1:])
-		case "hooks":
-			return hooks_install(argv[1:])
 		case "hook":
 			return hook_client(argv[1:])
 		case "config":
@@ -1281,4 +1236,55 @@ iso_time :: proc(t: time.Time) -> string {
 	y, mo, d := time.date(t)
 	h, mi, sec := time.clock(t)
 	return fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, int(mo), d, h, mi, sec)
+}
+
+// what an agent reports about itself, through its hooks or, for codex, what its screen shows
+agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Result {
+	switch event {
+	case "SessionStart":
+		ws.agent_at = .Idle
+	case "Screen":
+		ws.agent_at = .Idle
+		ws.screen_agent = true
+	case "UserPromptSubmit":
+		// hooks from a project and from the plugin can both report the same turn
+		if ws.agent_at == .Working do return done()
+		ws.agent_at = .Working
+		ws.attention, ws.has_exit = false, false
+		ws.turn_at = time.tick_now()
+		ws.turn_time = time.now()
+		emit_event(app, "started", ws)
+	case "PreToolUse":
+		ws.agent_at = .Working
+		if over_budget(ws) do return fail("token budget exceeded: %d used of %d. Stop and report to the user.", ws.tokens, ws.watch.tokens)
+		set_note(ws, text)
+		emit_event(app, "tool", ws, text)
+	case "Notification":
+		// a finished turn already shows as done; the idle reminder is not a request
+		if ws.agent_at == .Idle && strings.contains(text, "waiting for your input") do return done()
+		set_note(ws, text)
+		ws.attention = true
+		emit_event(app, "attention", ws, text)
+		if !app.focused do glfw.RequestWindowAttention(app.win)
+	case "Stop":
+		if ws.agent_at != .Working do return done()
+		ws.agent_at = .Idle
+		ws.attention = false
+		ws.exit_code, ws.has_exit = 0, true
+		ws.finished += 1
+		ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0
+		if ws.turn_time != {} do record_command(ws, "agent turn", ws.turn_time, ws.duration, 0)
+		set_note(ws, "turn finished")
+		if n, nok := strconv.parse_int(text, 10); nok do ws.tokens = n
+		if dir := node_dir(ws); git_branch(dir) != "" do checkpoint(dir, ws.id, fmt.tprintf("turn %d", ws.finished))
+		watch_tokens(app, ws)
+		emit_event(app, "finished", ws)
+		run_after_edges(app, ws, 0)
+	case "SessionEnd":
+		ws.agent_at = .None
+		ws.screen_agent = false
+	case:
+		return fail("unknown agent event %q", event)
+	}
+	return done()
 }

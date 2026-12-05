@@ -59,6 +59,7 @@ Selection :: struct {
 }
 
 App :: struct {
+	agent_bin:   string, // the claude and codex wrappers, first on every pane's PATH
 	ctx:         runtime.Context,
 	win:         glfw.WindowHandle,
 	r:           Renderer,
@@ -151,6 +152,10 @@ pane_open :: proc(app: ^App, cols, rows: int, cwd: string = "", command: []strin
 	env := make([dynamic]string, context.temp_allocator)
 	// the first entry for a name wins, so the user's env. settings go in front
 	append(&env, ..app.cfg.env[:])
+	if app.agent_bin != "" {
+		append(&env, fmt.tprintf("PATH=%s:%s", app.agent_bin, os.get_env("PATH", context.temp_allocator)))
+		append(&env, fmt.tprintf("VOTTY_BIN=%s", app.agent_bin))
+	}
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=votty")
 	if app.ctl.path != "" do append(&env, strings.concatenate({"VOTTY_SOCKET=", app.ctl.path}, context.temp_allocator))
 	if ws := cur_space(app); ws != nil do append(&env, fmt.tprintf("VOTTY_NODE=%d", ws.id))
@@ -619,6 +624,8 @@ main :: proc() {
 	defer term.budget_destroy(&app.images)
 	app.images.limit = app.cfg.image_memory
 	app.shell = strings.clone(app.cfg.shell) if app.cfg.shell != "" else default_shell()
+	app.agent_bin = strings.clone(agent_kit())
+	defer delete(app.agent_bin)
 	defer delete(app.shell)
 
 	switch app.cfg.platform {

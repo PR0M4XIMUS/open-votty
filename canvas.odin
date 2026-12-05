@@ -24,6 +24,11 @@ draw_overview :: proc(app: ^App, w, h: int) {
 	r := &app.r
 	ov := &app.ov
 	u := ui(app)
+	// nodes an agent opens come into view unless the user moved the camera
+	if !ov.roamed && ov.cam_then == .None && ov.fitted != len(app.spaces) {
+		ov.fitted = len(app.spaces)
+		cam_go(app, fit_cam(app), 0.4)
+	}
 	begin_frame(r, w, h, u.canvas)
 	step := 40 * ov_scale(app)
 	if step >= 8 {

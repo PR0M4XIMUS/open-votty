@@ -8,6 +8,7 @@ import "core:strings"
 // prompt and command markers (osc 133) for shells that do not send them natively;
 // fish 4 already does
 BASH_RC :: `[ -f ~/.bashrc ] && . ~/.bashrc
+[ -n "$VOTTY_BIN" ] && PATH="$VOTTY_BIN:$PATH"
 __votty_prompt() { local s=$?; printf '\e]133;D;%s\a\e]133;A\a' "$s"; }
 PROMPT_COMMAND="__votty_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 PS0="${PS0}\[\e]133;C\a\]"
@@ -18,7 +19,12 @@ ZSH_ENV :: `if [[ -n $VOTTY_ZDOTDIR ]]; then ZDOTDIR=$VOTTY_ZDOTDIR; else unset 
 unset VOTTY_ZDOTDIR
 [[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive ]]; then
-  __votty_precmd() { local s=$?; print -n "\e]133;D;$s\a\e]133;A\a"; }
+  __votty_precmd() {
+    local s=$?
+    # rc files often put ~/.local/bin first, which would hide the agent wrappers
+    [[ -n $VOTTY_BIN && $PATH != $VOTTY_BIN:* ]] && PATH=$VOTTY_BIN:$PATH
+    print -n "\e]133;D;$s\a\e]133;A\a"
+  }
   __votty_preexec() {
     local c=${1//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//$'\a'/%07}; c=${c//$'\e'/%1B}
     print -nr -- $'\e]133;C;cmdline_url='"$c"$'\a'
@@ -56,6 +62,11 @@ shell_integration :: proc(argv: []string, env: ^[dynamic]string) -> []string {
 		if !write_if_changed(rc, BASH_RC) do return argv
 		out := make([dynamic]string, context.temp_allocator)
 		append(&out, argv[0], "--rcfile", rc)
+		append(&out, ..argv[1:])
+		return out[:]
+	case "fish":
+		out := make([dynamic]string, context.temp_allocator)
+		append(&out, argv[0], "--init-command", "test -n \"$VOTTY_BIN\"; and set -gx PATH $VOTTY_BIN $PATH")
 		append(&out, ..argv[1:])
 		return out[:]
 	case "zsh":

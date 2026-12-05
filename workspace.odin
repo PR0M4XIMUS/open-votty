@@ -47,6 +47,9 @@ Workspace :: struct {
 	tags:      [dynamic]string,
 	agent:     bool, // panes get the votty-sh $SHELL so commands show up in a runs node
 	agent_at:  Agent_State, // reported by the agent's own hooks
+	screen_agent: bool, // an agent without hooks, whose state is read off its screen
+	screen_miss:  int,
+	screen_asking: bool,
 	turn_at:   time.Tick,
 	turn_time: time.Time,
 	fx:        Node_Fx,
@@ -151,6 +154,7 @@ stuck :: proc(app: ^App, ws: ^Workspace, why: string) {
 // checks every node's watch limits
 watch_tick :: proc(app: ^App) {
 	for ws in app.spaces {
+		if ws.screen_agent do screen_state(app, ws)
 		w := &ws.watch
 		if w.quiet == 0 && w.max == 0 do continue
 		t := ws.tabs[ws.cur]
@@ -790,4 +794,31 @@ open_review :: proc(app: ^App, ws: ^Workspace, base: string) -> (^Workspace, str
 	if rv == nil do return nil, "cannot open the review node"
 	rv.pos = ws.pos + {0, 380}
 	return rv, ""
+}
+
+// codex shows "esc to interrupt" while it works and "esc to cancel" while it asks;
+// two quiet checks in a row end the turn
+@(private = "file")
+screen_state :: proc(app: ^App, ws: ^Workspace) {
+	t := ws.tabs[ws.cur]
+	if t == nil || t.focus == nil do return
+	vt := t.focus.pane.vt
+	top := term.last_line(vt) - vt.rows + 1
+	screen := term.selection_text(vt, {top, 0}, {term.last_line(vt), vt.cols - 1}, context.temp_allocator)
+	// an approval prompt waits for the user
+	asking := strings.contains(screen, "esc to cancel")
+	if asking != ws.screen_asking {
+		ws.screen_asking = asking
+		if asking do agent_event(app, ws, "Notification", "asks for approval")
+		else do ws.attention = false
+	}
+	working := asking || strings.contains(screen, "esc to interrupt")
+	if working {
+		ws.screen_miss = 0
+		if ws.agent_at != .Working do agent_event(app, ws, "UserPromptSubmit", "")
+	} else if ws.agent_at == .Working {
+		ws.screen_miss += 1
+		if ws.screen_miss >= 2 do agent_event(app, ws, "Stop", "")
+	}
+	app.dirty = true
 }
