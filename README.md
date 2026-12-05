@@ -43,6 +43,15 @@ into a node, merges or closes still asks.
 - **Safety nets**: checkpoints after every agent turn, rollback, token budgets and a limit on agents working at once.
 - **Scriptable**: `votty ctl` over a local socket, and the same commands as MCP tools.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tuna4ll/votty/main/install.sh | sh
+```
+
+It puts the latest Linux x86_64 release in `~/.local/bin`. votty needs glfw, fontconfig and
+harfbuzz at runtime; the script names the packages if any are missing.
+
 ## Build
 
 Needs [Odin](https://odin-lang.org), GLFW, fontconfig and harfbuzz.

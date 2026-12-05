@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    env:
+      ODIN_VERSION: dev-2026-10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libglfw3-dev libfontconfig-dev libharfbuzz-dev
+
+      - name: Install Odin
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/odin.tar.gz" "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/odin-linux-amd64-$ODIN_VERSION.tar.gz"
+          mkdir "$RUNNER_TEMP/odin"
+          tar xzf "$RUNNER_TEMP/odin.tar.gz" -C "$RUNNER_TEMP/odin" --strip-components=1
+          (cd "$RUNNER_TEMP/odin/vendor/stb/src" && sh build_stb.sh)
+          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: make release
+
+      - name: Package
+        run: |
+          mkdir -p dist/votty
+          cp votty README.md dist/votty/
+          tar czf dist/votty-linux-amd64.tar.gz -C dist votty
+          cd dist && sha256sum votty-linux-amd64.tar.gz > votty-linux-amd64.tar.gz.sha256
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/votty-linux-amd64.tar.gz dist/votty-linux-amd64.tar.gz.sha256 --title "$GITHUB_REF_NAME" --generate-notes
