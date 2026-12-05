@@ -171,14 +171,23 @@ watch_tick :: proc(app: ^App) {
 	}
 }
 
+// how many times in a row the last command has failed
+failing_streak :: proc(ws: ^Workspace) -> int {
+	if len(ws.history) == 0 do return 0
+	last := ws.history[len(ws.history) - 1]
+	n := 0
+	#reverse for e in ws.history {
+		if e.exit == 0 || e.command != last.command do break
+		n += 1
+	}
+	return n
+}
+
 // after a failure: has the same command failed repeat times in a row?
 watch_repeat :: proc(app: ^App, ws: ^Workspace) {
 	n := ws.watch.repeat
-	if n < 2 || len(ws.history) < n do return
-	last := ws.history[len(ws.history) - 1]
-	if last.exit == 0 do return
-	for e in ws.history[len(ws.history) - n:] do if e.exit == 0 || e.command != last.command do return
-	stuck(app, ws, fmt.tprintf("%q failed %d times in a row", last.command, n))
+	if n < 2 || failing_streak(ws) != n do return
+	stuck(app, ws, fmt.tprintf("%q failed %d times in a row", ws.history[len(ws.history) - 1].command, n))
 }
 
 // a question an agent is blocked on; serial ties the answer to its waiter

@@ -13,6 +13,7 @@ import "term"
 //   edge FROM TO KIND COMMAND
 //   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT | board KEY TEXT
 //   task ID STATE NODE TAG AFTER TEXT RESULT
+//   rule ID EVENT TARGET MAX FIRED COMMAND...
 //   current ID
 session_path :: proc(allocator := context.temp_allocator) -> string {
 	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
@@ -110,8 +111,9 @@ session_save :: proc(app: ^App) {
 		field(&sb, fmt.tprintf("%d", e.to))
 		kinds := [Edge_Kind]string {
 			.Pipe  = "pipe",
-			.After = "after",
-			.Runs  = "runs",
+			.After     = "after",
+			.Pipe_Fail = "pipe-fail",
+			.Runs      = "runs",
 		}
 		field(&sb, kinds[e.kind])
 		field(&sb, string(e.command[:]))
@@ -132,6 +134,14 @@ session_save :: proc(app: ^App) {
 		field(&sb, strings.join(after[:], ",", context.temp_allocator))
 		field(&sb, t.text)
 		field(&sb, t.result)
+		strings.write_byte(&sb, '\n')
+	}
+	for r in app.rules {
+		fmt.sbprintf(&sb, "rule\t%d", r.id)
+		field(&sb, r.event)
+		field(&sb, r.target)
+		fmt.sbprintf(&sb, "\t%d\t%d", r.max, r.fired)
+		for a in r.action do field(&sb, a)
 		strings.write_byte(&sb, '\n')
 	}
 	if ws := cur_space(app); ws != nil do fmt.sbprintf(&sb, "current\t%d\n", ws.id)
@@ -260,6 +270,7 @@ session_load :: proc(app: ^App) -> bool {
 			kind := Edge_Kind.After
 			if f[3] == "pipe" do kind = .Pipe
 			if f[3] == "runs" do kind = .Runs
+			if f[3] == "pipe-fail" do kind = .Pipe_Fail
 			add_edge(app, from, to, kind, unfield(f[4]))
 		case "task":
 			if len(f) < 8 do continue
@@ -271,6 +282,15 @@ session_load :: proc(app: ^App) -> bool {
 			t.result = strings.clone(unfield(f[7]))
 			for w, st in TASK_WORDS do if w == f[2] do t.state = st
 			t.node, _ = strconv.parse_int(f[3])
+		case "rule":
+			if len(f) < 7 do continue
+			id, ok := strconv.parse_int(f[1])
+			if !ok do continue
+			action := make([]string, len(f) - 6, context.temp_allocator)
+			for a, i in f[6:] do action[i] = unfield(a)
+			mx, _ := strconv.parse_int(f[4])
+			fired, _ := strconv.parse_int(f[5])
+			if rid, _ := rule_add(app, id, unfield(f[2]), unfield(f[3]), action, mx); rid > 0 do app.rules[len(app.rules) - 1].fired = fired
 		case "current":
 			if len(f) > 1 do current, _ = strconv.parse_int(f[1])
 		}

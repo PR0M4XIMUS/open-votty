@@ -18,6 +18,7 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 	}
 	nodes := make([dynamic]Planned, context.temp_allocator)
 	links := make([dynamic][]string, context.temp_allocator)
+	rules := make([dynamic][]string, context.temp_allocator)
 	focus := ""
 	rest := text
 	n := 0
@@ -66,8 +67,11 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 			if p.cwd == "" do p.cwd = base_dir
 			append(&nodes, p)
 		case "link":
-			if len(f) < 4 do return fail_line(n, "link FROM TO pipe|after [COMMAND]")
+			if len(f) < 4 do return fail_line(n, "link FROM TO pipe|pipe-fail|after [COMMAND]")
 			append(&links, f[1:])
+		case "on":
+			if len(f) < 4 do return fail_line(n, "on EVENT NODE|@TAG|* [max=N] COMMAND...")
+			append(&rules, f[1:])
 		case "focus":
 			if len(f) > 1 do focus = f[1]
 		case:
@@ -95,9 +99,35 @@ team_up :: proc(app: ^App, text: string, base_dir: string) -> Ctl_Result {
 	for l in links {
 		a, b := node_arg(app, l[0]), node_arg(app, l[1])
 		if a == nil || b == nil do return {ok = false, body = fmt.tprintf("%sno node for link %s -> %s", strings.to_string(sb), l[0], l[1])}
-		kind := Edge_Kind.Pipe if l[2] == "pipe" else .After
-		if l[2] != "pipe" && l[2] != "after" do return {ok = false, body = fmt.tprintf("%slink kind must be pipe or after", strings.to_string(sb))}
+		kind: Edge_Kind
+		switch l[2] {
+		case "pipe":
+			kind = .Pipe
+		case "pipe-fail":
+			kind = .Pipe_Fail
+		case "after":
+			kind = .After
+		case:
+			return {ok = false, body = fmt.tprintf("%slink kind must be pipe, pipe-fail or after", strings.to_string(sb))}
+		}
 		add_edge(app, a.id, b.id, kind, strings.join(l[3:], " ", context.temp_allocator))
+	}
+	outer: for r in rules {
+		max_fires := 0
+		action := r[2:]
+		if strings.has_prefix(action[0], "max=") {
+			v, ok := strconv.parse_int(action[0][4:], 10)
+			if !ok || v < 1 do return {ok = false, body = fmt.tprintf("%sbad %s", strings.to_string(sb), action[0])}
+			max_fires, action = v, action[1:]
+		}
+		// running up again keeps one copy of each rule
+		for &x in app.rules {
+			if x.event != r[0] || x.target != r[1] || len(x.action) != len(action) do continue
+			same := true
+			for a, i in action do if x.action[i] != a do same = false
+			if same do continue outer
+		}
+		if id, err := rule_add(app, 0, r[0], r[1], action, max_fires); id == 0 do return {ok = false, body = fmt.tprintf("%s%s", strings.to_string(sb), err)}
 	}
 	if ws := node_arg(app, focus); ws != nil do open_node(app, ws)
 	layout(app)

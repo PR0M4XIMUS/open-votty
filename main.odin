@@ -79,6 +79,9 @@ App :: struct {
 	board:       [dynamic]Board_Entry,
 	tasks:       [dynamic]Task,
 	task_seq:    int,
+	rules:       [dynamic]Rule,
+	rule_seq:    int,
+	rule_queue:  [dynamic]Rule_Fire,
 	space:       int,
 	drag:        ^Pane, // pane receiving a mouse drag
 	drag_split:  ^Node, // split whose divider is being dragged
@@ -689,6 +692,7 @@ main :: proc() {
 		edges_free(app)
 		board_free(app)
 		tasks_free(app)
+		rules_free(app)
 	}
 	app.blink_on = true
 	app.focused = true

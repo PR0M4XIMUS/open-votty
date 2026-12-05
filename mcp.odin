@@ -65,7 +65,7 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"link", "add an edge: pipe, or after with the command to run in the target", {"link"}, {
 			{"from", "string", "source node", "", true},
 			{"to", "string", "target node", "", true},
-			{"kind", "string", "pipe or after", "", true},
+			{"kind", "string", "pipe, pipe-fail or after", "", true},
 			{"command", "string", "command for an after link", "", false},
 		}},
 	{"tag", "add tags to a node", {"tag"}, {NODE, {"tags", "array", "tags", "", true}}},
@@ -77,6 +77,14 @@ MCP_TOOLS := [?]Mcp_Tool {
 		}},
 	{"review", "open a node paging this node's changes for the user", {"review"}, {NODE, {"base", "string", "base branch", "--base", false}}},
 	{"close", "close a node", {"close"}, {NODE}},
+	{"rule_on", "run a ctl command whenever a node emits an event; ok and failed match finished commands", {"on"}, {
+			{"event", "string", "finished, ok, failed, exited, stuck, attention, ask, task_done...", "", true},
+			{"target", "string", "node, @tag or *", "", true},
+			{"max", "integer", "turn off after this many runs", "--max", false},
+			{"command", "array", "ctl command fields; {node} {name} {text} {exit} {last} are filled in", "--", true},
+		}},
+	{"rules", "every rule with how often it ran", {"rules", "--json"}, {}},
+	{"rule_off", "drop a rule", {"off"}, {{"id", "integer", "rule id", "", true}}},
 	{"task_add", "queue a task; tagged tasks are handed to idle agent nodes with that tag", {"task", "add"}, {
 			{"text", "string", "what to do", "", true},
 			{"tag", "string", "nodes with this tag take it", "--tag", false},

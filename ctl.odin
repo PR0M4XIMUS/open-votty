@@ -236,6 +236,7 @@ ctl_process :: proc(app: ^App) {
 	}
 	delete(reqs)
 	task_dispatch(app)
+	rules_run(app)
 	ctl_resolve(app)
 }
 
@@ -252,6 +253,7 @@ send_all :: proc(conn: posix.FD, s: string) -> bool {
 
 // tells every subscriber about something that happened to a node
 emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
+	rules_notice(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -502,7 +504,13 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          lines after a cursor (--json returns the next cursor)
   wait NODE [--idle SECONDS] [--timeout SECONDS]
                                          until the next command finishes, or the node is quiet
-  link FROM TO pipe|after [CMD] | unlink FROM [TO]
+  link FROM TO pipe|pipe-fail|after [CMD] | unlink FROM [TO]
+                                         pipe-fail pastes FROM's output into TO and submits it
+                                         whenever a command in FROM fails
+  on EVENT NODE|@TAG|* [--max N] -- COMMAND...
+                                         run a ctl command on an event (ok and failed match finished
+                                         commands); {node} {name} {text} {exit} {last} are filled in
+  rules [--json] | off ID                list or drop rules
   notify NODE TEXT                       flag a node as needing attention
   snapshot NODE FILE.png                 save a picture of the node, for agents that read images
   tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
@@ -613,6 +621,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return run_request(app, args[:])
 	case "task":
 		return task_command(app, &args, as_json)
+	case "on", "off", "rules":
+		return rule_command(app, raw[0], &args, as_json)
 	case "config":
 		return config_command(app, args[:], as_json)
 	case "up":
@@ -651,11 +661,13 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		switch args[2] {
 		case "pipe":
 			kind = .Pipe
+		case "pipe-fail":
+			kind = .Pipe_Fail
 		case "after":
 			kind = .After
 			if len(args) < 4 do return fail("an after link needs a command")
 		case:
-			return fail("kind must be pipe or after")
+			return fail("kind must be pipe, pipe-fail or after")
 		}
 		cmd := strings.join(args[3:], " ", context.temp_allocator) if len(args) > 3 else ""
 		if !add_edge(app, a.id, b.id, kind, cmd) do return fail("cannot link a node to itself")

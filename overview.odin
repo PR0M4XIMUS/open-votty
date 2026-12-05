@@ -548,6 +548,7 @@ jump_waiting :: proc(app: ^App) {
 Edge_Kind :: enum u8 {
 	Pipe, // send output on request
 	After, // run a command when the source succeeds
+	Pipe_Fail, // paste the output and press enter when the source fails
 	Runs, // the source's commands run in the target
 }
 
@@ -648,16 +649,28 @@ send_output :: proc(app: ^App, ws: ^Workspace) {
 	set_note(ws, fmt.tprintf("sent to %d node%s", sent, "" if sent == 1 else "s") if sent > 0 else "no pipe edges from this node")
 }
 
-// a finished command starts the after edges of its node when it succeeded
+// a finished command starts the after edges of its node when it succeeded, and feeds
+// its output through pipe-fail edges when it failed, until watch --repeat calls it stuck
 run_after_edges :: proc(app: ^App, ws: ^Workspace, code: int) {
-	if code != 0 do return
+	if code != 0 && ws.watch.repeat >= 2 && failing_streak(ws) >= ws.watch.repeat do return
 	for e in app.edges {
-		if e.from != ws.id || e.kind != .After do continue
+		if e.from != ws.id || e.kind != (.After if code == 0 else .Pipe_Fail) do continue
 		dst := space_of(app, e.to)
 		if dst == nil do continue
-		cmd := fmt.tprintf("%s\r", string(e.command[:]))
-		node_input(app, dst, transmute([]u8)cmd)
-		set_note(dst, fmt.tprintf("started by %s", string(ws.name[:])))
+		if code == 0 {
+			cmd := fmt.tprintf("%s\r", string(e.command[:]))
+			node_input(app, dst, transmute([]u8)cmd)
+			set_note(dst, fmt.tprintf("started by %s", string(ws.name[:])))
+			continue
+		}
+		t := dst.tabs[dst.cur]
+		text := node_output(ws)
+		if t == nil || t.focus == nil || text == "" do continue
+		out := make([dynamic]u8, context.temp_allocator)
+		term.encode_paste(t.focus.pane.vt, fmt.tprintf("%s failed (exit %d):\n%s", string(ws.name[:]), code, text), &out)
+		append(&out, '\r')
+		node_input(app, dst, out[:])
+		set_note(dst, fmt.tprintf("failure from %s", string(ws.name[:])))
 	}
 }
 
@@ -734,6 +747,8 @@ draw_edges :: proc(app: ^App, labels: ^[dynamic]Edge_Label) {
 		case .Pipe:
 		case .After:
 			color, text = 0x7ec87a, fmt.tprintf("after: %s", string(e.command[:]))
+		case .Pipe_Fail:
+			color, text = 0xe07a6a, "on fail"
 		case .Runs:
 			color, text = 0x8a93a3, "runs"
 		}

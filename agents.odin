@@ -30,7 +30,9 @@ status, and arrows between related nodes. You can drive all of this with ` + "`v
   command and its exit code) or, for nodes started with a command, by that process exiting.
 - **Edges** between nodes: ` + "`pipe`" + ` sends the source's selection or last command output into
   the target as a paste (without pressing Enter); ` + "`after`" + ` runs a command in the target when
-  a command in the source succeeds.
+  a command in the source succeeds; ` + "`pipe-fail`" + ` pastes the source's output into the target and
+  submits it when a command in the source fails.
+- **Rules** react to events: ` + "`votty ctl on failed tests -- notify self \"tests broke\"`" + `.
 - **Worktrees**: a node can get its own ` + "`git worktree`" + ` and branch, so parallel agents never
   edit the same checkout.
 
@@ -74,7 +76,9 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl snapshot NODE FILE.png`" + ` | save a picture of the node; useful when a TUI or image is easier to see than to read |
 | ` + "`votty ctl tag NODE TAG...` / `untag`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them in send, paste and notify |
 | ` + "`votty ctl board set KEY TEXT` / `get KEY` / `rm KEY` / `list`" + ` | a shared board for plans and decisions, shown on the overview |
-| ` + "`votty ctl link FROM TO pipe` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
+| ` + "`votty ctl link FROM TO pipe|pipe-fail` / `link FROM TO after CMD` / `unlink FROM [TO]`" + ` | manage edges |
+| ` + "`votty ctl on EVENT NODE|@TAG|* [--max N] -- COMMAND...`" + ` | run a ctl command on an event; ` + "`ok`/`failed`" + ` match finished commands; ` + "`{node} {name} {text} {exit} {last}`" + ` are filled in |
+| ` + "`votty ctl rules` / `off ID`" + ` | list or drop rules |
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
 | ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
 | ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
@@ -124,10 +128,13 @@ node backend  worktree=feat/api  agent tag=workers watch=10m repeat=3 -- claude
 node frontend worktree=feat/ui   agent tag=workers watch=10m repeat=3 -- claude
 node tests    cwd=.
 node server   cwd=. -- make run
-# link FROM TO pipe | after COMMAND...
+# link FROM TO pipe | pipe-fail | after COMMAND...
 link backend  tests after make test
 link frontend tests after make test
 link tests    planner pipe
+# on EVENT NODE|@TAG|* [max=N] COMMAND...
+on stuck @workers notify planner "{name} is stuck: {text}"
+on failed tests max=5 paste backend "tests failed: {last}" --enter
 focus planner
 ` + "```" + `
 
