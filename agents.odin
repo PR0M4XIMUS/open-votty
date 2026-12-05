@@ -78,6 +78,8 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
 | ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
 | ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
+| ` + "`votty ctl task add TEXT [--tag T] [--after ID,ID]`" + ` | queue a task; a tagged task is pasted into the next idle agent node with that tag |
+| ` + "`votty ctl task list` / `claim NODE` / `done ID [--result T]` / `fail ID` / `rm ID`" + ` | follow, take and close tasks; run ` + "`task done`" + ` when you finish one you were given |
 | ` + "`votty ctl hooks [FILE]`" + ` | install Claude Code hooks so a node shows when its agent works, waits or finished a turn |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 

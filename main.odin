@@ -77,6 +77,8 @@ App :: struct {
 	spawn_env:   []string, // extra environment for the next pane, set around a spawn
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
+	tasks:       [dynamic]Task,
+	task_seq:    int,
 	space:       int,
 	drag:        ^Pane, // pane receiving a mouse drag
 	drag_split:  ^Node, // split whose divider is being dragged
@@ -686,6 +688,7 @@ main :: proc() {
 		overview_free(app)
 		edges_free(app)
 		board_free(app)
+		tasks_free(app)
 	}
 	app.blink_on = true
 	app.focused = true

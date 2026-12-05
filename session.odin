@@ -12,6 +12,7 @@ import "term"
 //   tab ID TREE...             a tab of that node: L CWD for a pane, S STACK RATIO then both children
 //   edge FROM TO KIND COMMAND
 //   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT | board KEY TEXT
+//   task ID STATE NODE TAG AFTER TEXT RESULT
 //   current ID
 session_path :: proc(allocator := context.temp_allocator) -> string {
 	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
@@ -120,6 +121,17 @@ session_save :: proc(app: ^App) {
 		strings.write_string(&sb, "board")
 		field(&sb, e.key)
 		field(&sb, e.text)
+		strings.write_byte(&sb, '\n')
+	}
+	words := TASK_WORDS
+	for t in app.tasks {
+		fmt.sbprintf(&sb, "task\t%d\t%s\t%d", t.id, words[t.state], t.node)
+		field(&sb, t.tag)
+		after := make([dynamic]string, context.temp_allocator)
+		for a in t.after do append(&after, fmt.tprintf("%d", a))
+		field(&sb, strings.join(after[:], ",", context.temp_allocator))
+		field(&sb, t.text)
+		field(&sb, t.result)
 		strings.write_byte(&sb, '\n')
 	}
 	if ws := cur_space(app); ws != nil do fmt.sbprintf(&sb, "current\t%d\n", ws.id)
@@ -249,6 +261,16 @@ session_load :: proc(app: ^App) -> bool {
 			if f[3] == "pipe" do kind = .Pipe
 			if f[3] == "runs" do kind = .Runs
 			add_edge(app, from, to, kind, unfield(f[4]))
+		case "task":
+			if len(f) < 8 do continue
+			id, ok := strconv.parse_int(f[1])
+			if !ok || task_of(app, id) != nil do continue
+			after := make([dynamic]int, context.temp_allocator)
+			for a in strings.split(f[5], ",", context.temp_allocator) do if n, aok := strconv.parse_int(a); aok do append(&after, n)
+			t := task_add(app, id, unfield(f[6]), unfield(f[4]), after[:])
+			t.result = strings.clone(unfield(f[7]))
+			for w, st in TASK_WORDS do if w == f[2] do t.state = st
+			t.node, _ = strconv.parse_int(f[3])
 		case "current":
 			if len(f) > 1 do current, _ = strconv.parse_int(f[1])
 		}

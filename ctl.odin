@@ -235,6 +235,7 @@ ctl_process :: proc(app: ^App) {
 		free_request(r)
 	}
 	delete(reqs)
+	task_dispatch(app)
 	ctl_resolve(app)
 }
 
@@ -366,7 +367,6 @@ ctl_next_deadline :: proc(app: ^App) -> (f64, bool) {
 	return best, best >= 0
 }
 
-@(private = "file")
 flag :: proc(args: ^[dynamic]string, name: string) -> bool {
 	for a, i in args {
 		if a == "--" do return false
@@ -378,7 +378,6 @@ flag :: proc(args: ^[dynamic]string, name: string) -> bool {
 	return false
 }
 
-@(private = "file")
 option :: proc(args: ^[dynamic]string, name: string) -> (string, bool) {
 	for a, i in args {
 		if a == "--" do break
@@ -517,6 +516,8 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   ask NODE QUESTION [--options A,B,C] [--timeout S]
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
+  task add TEXT [--tag T] [--after ID,ID] | list [--json] | claim NODE | done|fail ID [--result TEXT] | rm ID
+                                         a task queue; tagged tasks go to idle agent nodes with the tag
   events                                 stream node events as json lines
   config get KEY | set KEY VALUE [--save] | unset KEY | list [--json] | reload
                                          read or change settings live; --save writes the file
@@ -610,6 +611,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
 	case "run":
 		return run_request(app, args[:])
+	case "task":
+		return task_command(app, &args, as_json)
 	case "config":
 		return config_command(app, args[:], as_json)
 	case "up":
@@ -829,6 +832,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			if !app.focused do glfw.RequestWindowAttention(app.win)
 		case "Stop":
 			ws.agent_at = .Idle
+			ws.attention = false
 			ws.exit_code, ws.has_exit = 0, true
 			ws.finished += 1
 			ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0

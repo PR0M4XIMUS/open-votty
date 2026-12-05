@@ -77,6 +77,15 @@ MCP_TOOLS := [?]Mcp_Tool {
 		}},
 	{"review", "open a node paging this node's changes for the user", {"review"}, {NODE, {"base", "string", "base branch", "--base", false}}},
 	{"close", "close a node", {"close"}, {NODE}},
+	{"task_add", "queue a task; tagged tasks are handed to idle agent nodes with that tag", {"task", "add"}, {
+			{"text", "string", "what to do", "", true},
+			{"tag", "string", "nodes with this tag take it", "--tag", false},
+			{"after", "string", "comma separated task ids that must be done first", "--after", false},
+		}},
+	{"task_list", "every task with its state and node", {"task", "list", "--json"}, {}},
+	{"task_claim", "take the next ready task for a node", {"task", "claim"}, {NODE}},
+	{"task_done", "mark a task done", {"task", "done"}, {{"id", "integer", "task id", "", true}, {"result", "string", "one line outcome", "--result", false}}},
+	{"task_fail", "mark a task failed", {"task", "fail"}, {{"id", "integer", "task id", "", true}, {"result", "string", "why", "--result", false}}},
 }
 
 @(private = "file")
