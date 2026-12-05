@@ -1,8 +1,11 @@
 package main
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
+import "core:sys/linux"
 
 AGENTS_BEGIN :: "<!-- votty:begin -->"
 AGENTS_END :: "<!-- votty:end -->"
@@ -75,8 +78,10 @@ runs node. In such a node you do not need ` + "`votty run`" + ` at all.
 | ` + "`votty ctl up FILE`" + ` | create the nodes and links a team file describes (idempotent) |
 | ` + "`votty ctl events`" + ` | stream one JSON line per event: opened, started, finished, exited, run, notify, attention, ask, answered, stuck, board, closed |
 | ` + "`votty ctl config get KEY` / `set KEY VALUE [--save]` / `list` / `check`" + ` | read or change terminal settings live; change them only when the user asks |
+| ` + "`votty ctl hooks [FILE]`" + ` | install Claude Code hooks so a node shows when its agent works, waits or finished a turn |
 | ` + "`votty ctl rename|focus|close NODE`, `overview`" + ` | housekeeping |
 
+The same commands are typed MCP tools through ` + "`votty mcp`" + ` (` + "`claude mcp add votty -- votty mcp`" + `).
 Use ` + "`TEXT -`" + ` with send or paste to read the text from stdin. All commands exit non zero on
 failure and print the reason.
 
@@ -170,5 +175,88 @@ agents_init :: proc(args: []string) -> int {
 		return 1
 	}
 	fmt.println(action, path)
+	return 0
+}
+
+HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd"}
+
+self_exe :: proc() -> string {
+	buf: [4096]u8
+	n, err := linux.readlink("/proc/self/exe", buf[:])
+	if err != nil || n <= 0 do return "votty"
+	return strings.clone(string(buf[:n]), context.temp_allocator)
+}
+
+@(private = "file")
+is_votty_group :: proc(g: json.Value) -> bool {
+	obj, _ := g.(json.Object)
+	list, _ := obj["hooks"].(json.Array)
+	for h in list {
+		ho, _ := h.(json.Object)
+		cmd, _ := ho["command"].(json.String)
+		if strings.contains(cmd, " ctl hook ") do return true
+	}
+	return false
+}
+
+// adds Claude Code hooks that report the agent's state to its node, replacing earlier ones
+hooks_install :: proc(args: []string) -> int {
+	path := args[0] if len(args) > 0 else ".claude/settings.local.json"
+	root := make(json.Object, context.temp_allocator)
+	if data, err := os.read_entire_file(path, context.temp_allocator); err == nil && strings.trim_space(string(data)) != "" {
+		v, perr := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
+		obj, ok := v.(json.Object)
+		if perr != nil || !ok {
+			fmt.eprintln("votty ctl: not a json object:", path)
+			return 1
+		}
+		root = obj
+	}
+	hooks, _ := root["hooks"].(json.Object)
+	if hooks == nil do hooks = make(json.Object, context.temp_allocator)
+	exe := self_exe()
+	for ev in HOOK_EVENTS {
+		groups := make(json.Array, context.temp_allocator)
+		if old, ok := hooks[ev].(json.Array); ok do for g in old do if !is_votty_group(g) do append(&groups, g)
+		h := make(json.Object, context.temp_allocator)
+		h["type"] = json.String("command")
+		h["command"] = json.String(fmt.tprintf("%s ctl hook %s", exe, ev))
+		list := make(json.Array, context.temp_allocator)
+		append(&list, h)
+		g := make(json.Object, context.temp_allocator)
+		g["hooks"] = list
+		append(&groups, g)
+		hooks[ev] = groups
+	}
+	root["hooks"] = hooks
+	data, merr := json.marshal(json.Value(root), {pretty = true, use_spaces = true, spaces = 2}, context.temp_allocator)
+	if merr != nil {
+		fmt.eprintln("votty ctl: cannot encode settings")
+		return 1
+	}
+	os.make_directory_all(filepath.dir(path))
+	if os.write_entire_file(path, data) != nil {
+		fmt.eprintln("votty ctl: cannot write", path)
+		return 1
+	}
+	fmt.println("added votty hooks to", path)
+	return 0
+}
+
+// votty ctl hook EVENT: what a Claude Code hook runs; it never fails the agent
+hook_client :: proc(args: []string) -> int {
+	node := os.get_env("VOTTY_NODE", context.temp_allocator)
+	if len(args) < 1 || node == "" do return 0
+	data, _ := os.read_entire_file(os.stdin, context.temp_allocator)
+	v, _ := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
+	in_obj, _ := v.(json.Object)
+	text: json.String
+	switch args[0] {
+	case "PreToolUse":
+		text, _ = in_obj["tool_name"].(json.String)
+	case "Notification":
+		text, _ = in_obj["message"].(json.String)
+	}
+	ctl_call({"agent", node, args[0], string(text)})
 	return 0
 }

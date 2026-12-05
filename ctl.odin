@@ -433,6 +433,7 @@ Node_Info :: struct {
 	tabs:        int `json:"tabs"`,
 	current:     bool `json:"current"`,
 	cursor:      int `json:"cursor"`, // where read --since picks up
+	agent:       string `json:"agent,omitempty"`,
 }
 
 node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
@@ -447,6 +448,12 @@ node_info :: proc(app: ^App, ws: ^Workspace) -> (n: Node_Info) {
 	n.tags = ws.tags[:]
 	n.tabs = len(ws.tabs)
 	n.current = ws == cur_space(app)
+	words := [Agent_State]string {
+		.None    = "",
+		.Working = "working",
+		.Idle    = "idle",
+	}
+	n.agent = words[ws.agent_at]
 	if last := last_output(ws); last != {} do n.idle_ms = int(time.tick_since(last) / time.Millisecond)
 	if t := ws.tabs[ws.cur]; t != nil && t.focus != nil {
 		p := t.focus.pane
@@ -516,7 +523,10 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   config path | check [FILE] | init [--force] | themes
                                          these work without a running votty
   init [FILE]                            describe votty to agents at the end of AGENTS.md
-also: votty run [--node NAME] [--title T] -- CMD...   run a command where the user can watch it`
+  hooks [FILE]                           add Claude Code hooks that report an agent's state to its
+                                         node (default .claude/settings.local.json)
+also: votty run [--node NAME] [--title T] -- CMD...   run a command where the user can watch it
+      votty mcp                          these commands as MCP tools on stdio`
 
 Ctl_Result :: struct {
 	ok:        bool,
@@ -610,9 +620,18 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		cwd, _ := option(&args, "--cwd")
 		bg := flag(&args, "--bg")
 		agent := flag(&args, "--agent")
-		branch, has_branch := option(&args, "--worktree")
-		if strings.has_prefix(branch, "--") do has_branch = false
-		if !has_branch && flag(&args, "--worktree") do has_branch, branch = true, ""
+		branch, has_branch := "", false
+		for a, i in args {
+			if a == "--" do break
+			if a != "--worktree" do continue
+			has_branch = true
+			if i + 1 < len(args) && !strings.has_prefix(args[i + 1], "--") {
+				branch = args[i + 1]
+				ordered_remove(&args, i + 1)
+			}
+			ordered_remove(&args, i)
+			break
+		}
 		cmd: []string
 		for a, i in args do if a == "--" {
 			cmd = args[i + 1:]
@@ -787,6 +806,40 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		text := strings.join(rest, " ", context.temp_allocator)
 		if n, nok := strconv.parse_int(text, 10); nok && n >= 1 && n <= len(ws.ask.options) do text = ws.ask.options[n - 1]
 		answer_question(app, ws, text)
+		return done()
+	case "agent":
+		if len(rest) < 1 do return fail("usage: agent NODE EVENT [TEXT]")
+		text := strings.join(rest[1:], " ", context.temp_allocator)
+		switch rest[0] {
+		case "SessionStart":
+			ws.agent_at = .Idle
+		case "UserPromptSubmit":
+			ws.agent_at = .Working
+			ws.attention, ws.has_exit = false, false
+			ws.turn_at = time.tick_now()
+			emit_event(app, "started", ws)
+		case "PreToolUse":
+			ws.agent_at = .Working
+			set_note(ws, text)
+			emit_event(app, "tool", ws, text)
+		case "Notification":
+			set_note(ws, text)
+			ws.attention = true
+			emit_event(app, "attention", ws, text)
+			if !app.focused do glfw.RequestWindowAttention(app.win)
+		case "Stop":
+			ws.agent_at = .Idle
+			ws.exit_code, ws.has_exit = 0, true
+			ws.finished += 1
+			ws.duration = time.tick_since(ws.turn_at) if ws.turn_at != {} else 0
+			set_note(ws, "turn finished")
+			emit_event(app, "finished", ws)
+			run_after_edges(app, ws, 0)
+		case "SessionEnd":
+			ws.agent_at = .None
+		case:
+			return fail("unknown agent event %q", rest[0])
+		}
 		return done()
 	case "notify":
 		text := strings.join(rest, " ", context.temp_allocator)
@@ -1011,13 +1064,9 @@ ctl_encode :: proc(args: []string) -> string {
 	return strings.to_string(sb)
 }
 
-// votty ctl ...: sends one request to the running instance and prints the answer
-ctl_client :: proc(argv: []string) -> int {
+// rewrites what only the caller can resolve: relative files, team files and self
+ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 	args := argv
-	if len(args) > 0 && args[0] == "init" do return agents_init(args[1:])
-	if len(args) > 1 && args[0] == "config" {
-		if code, handled := config_local(args[1:]); handled do return code
-	}
 	if len(args) > 2 && args[0] == "snapshot" && !strings.has_prefix(args[2], "/") {
 		// the file is relative to the caller, not to votty
 		// the file does not exist yet, so join instead of resolving it
@@ -1028,52 +1077,38 @@ ctl_client :: proc(argv: []string) -> int {
 	}
 	if len(args) > 0 && args[0] == "up" {
 		// the file is read here so relative paths resolve against it
-		if len(args) < 2 {
-			fmt.eprintln("votty ctl: usage: up FILE")
-			return 1
-		}
-		data, err := os.read_entire_file(args[1], context.temp_allocator)
-		if err != nil {
-			fmt.eprintln("votty ctl: cannot read", args[1])
-			return 1
-		}
+		if len(args) < 2 do return nil, "usage: up FILE"
+		data, rerr := os.read_entire_file(args[1], context.temp_allocator)
+		if rerr != nil do return nil, fmt.tprintf("cannot read %s", args[1])
 		abs, _ := filepath.abs(args[1], context.temp_allocator)
 		fixed := make([]string, 3, context.temp_allocator)
 		fixed[0], fixed[1], fixed[2] = "up", string(data), filepath.dir(abs)
 		args = fixed
 	}
 	node := os.get_env("VOTTY_NODE", context.temp_allocator)
-	sb := strings.builder_make(context.temp_allocator)
-	for a, i in args {
-		v := a
-		if a == "self" {
-			if node == "" {
-				fmt.eprintln("votty ctl: self only works inside votty")
-				return 1
-			}
-			v = node
-		}
-		if a == "-" && i > 0 && (args[0] == "send" || args[0] == "paste" || (args[0] == "board" && i == 3)) {
-			data, _ := os.read_entire_file(os.stdin, context.temp_allocator)
-			v = string(data)
-		}
-		if i > 0 do strings.write_rune(&sb, FIELD_SEP)
-		escape_field(v, &sb)
+	res := make([dynamic]string, context.temp_allocator)
+	for a in args {
+		if a == "self" && node == "" do return nil, "self only works inside votty"
+		append(&res, node if a == "self" else a)
 	}
 	// board entries remember which node wrote them
-	if len(args) > 1 && args[0] == "board" && args[1] == "set" && node != "" {
-		strings.write_rune(&sb, FIELD_SEP)
-		escape_field("--from", &sb)
-		strings.write_rune(&sb, FIELD_SEP)
-		escape_field(node, &sb)
-	}
-	strings.write_byte(&sb, '\n')
+	if len(args) > 1 && args[0] == "board" && args[1] == "set" && node != "" do append(&res, "--from", node)
+	return res[:], ""
+}
+
+// one request and its answer; streams are left to the caller
+ctl_call :: proc(args: []string) -> (ok: bool, body: string) {
 	fd := ctl_open()
-	if fd < 0 {
-		fmt.eprintln("votty ctl: no running votty found")
-		return 1
-	}
-	req := transmute([]u8)strings.to_string(sb)
+	if fd < 0 do return false, "no running votty found"
+	resp := ctl_exchange(fd, args, false)
+	nl := strings.index_byte(resp, '\n')
+	if nl < 0 do return false, "no answer"
+	return resp[:nl] == "ok", strings.trim_right(resp[nl + 1:], "\n")
+}
+
+@(private = "file")
+ctl_exchange :: proc(fd: posix.FD, args: []string, streaming: bool) -> string {
+	req := transmute([]u8)ctl_encode(args)
 	for len(req) > 0 {
 		n := posix.write(fd, raw_data(req), uint(len(req)))
 		if n <= 0 do break
@@ -1081,7 +1116,6 @@ ctl_client :: proc(argv: []string) -> int {
 	}
 	resp := make([dynamic]u8, context.temp_allocator)
 	buf: [65536]u8
-	streaming := len(args) > 0 && args[0] == "events"
 	for {
 		n := posix.read(fd, &buf[0], len(buf))
 		if n <= 0 do break
@@ -1097,14 +1131,51 @@ ctl_client :: proc(argv: []string) -> int {
 		}
 	}
 	posix.close(fd)
-	s := string(resp[:])
-	nl := strings.index_byte(s, '\n')
-	if nl < 0 {
-		fmt.eprintln("votty ctl: no answer")
+	return string(resp[:])
+}
+
+// votty ctl ...: sends one request to the running instance and prints the answer
+ctl_client :: proc(argv: []string) -> int {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case "init":
+			return agents_init(argv[1:])
+		case "hooks":
+			return hooks_install(argv[1:])
+		case "hook":
+			return hook_client(argv[1:])
+		case "config":
+			if len(argv) > 1 {
+				if code, handled := config_local(argv[1:]); handled do return code
+			}
+		}
+	}
+	args, err := ctl_prepare(argv)
+	if err != "" {
+		fmt.eprintln("votty ctl:", err)
 		return 1
 	}
-	status, body := s[:nl], s[nl + 1:]
-	if status != "ok" {
+	for a, i in args {
+		if a == "-" && i > 0 && (args[0] == "send" || args[0] == "paste" || (args[0] == "board" && i == 3)) {
+			data, _ := os.read_entire_file(os.stdin, context.temp_allocator)
+			args[i] = string(data)
+		}
+	}
+	ok: bool
+	body: string
+	if len(args) > 0 && args[0] == "events" {
+		fd := ctl_open()
+		if fd < 0 {
+			fmt.eprintln("votty ctl: no running votty found")
+			return 1
+		}
+		resp := ctl_exchange(fd, args, true)
+		nl := strings.index_byte(resp, '\n')
+		ok, body = nl >= 0 && resp[:nl] == "ok", resp[nl + 1:] if nl >= 0 else "no answer"
+	} else {
+		ok, body = ctl_call(args)
+	}
+	if !ok {
 		fmt.eprintln("votty ctl:", body)
 		return 1
 	}

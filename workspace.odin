@@ -46,6 +46,14 @@ Workspace :: struct {
 	diff_at:   time.Tick,
 	tags:      [dynamic]string,
 	agent:     bool, // panes get the votty-sh $SHELL so commands show up in a runs node
+	agent_at:  Agent_State, // reported by the agent's own hooks
+	turn_at:   time.Tick,
+}
+
+Agent_State :: enum u8 {
+	None,
+	Working,
+	Idle,
 }
 
 Board_Entry :: struct {
@@ -150,7 +158,7 @@ watch_tick :: proc(app: ^App) {
 		busy := !p.exited && (running || (prog != "" && prog != filepath.base(app.shell)))
 		if w.quiet > 0 {
 			silent := time.tick_since(last_output(ws))
-			if busy && silent >= w.quiet && !w.quiet_fired {
+			if busy && silent >= w.quiet && !w.quiet_fired && ws.agent_at != .Idle {
 				w.quiet_fired = true
 				stuck(app, ws, fmt.tprintf("no output for %s", short_duration(silent)))
 			}
@@ -240,7 +248,9 @@ space_status :: proc(ws: ^Workspace) -> (st: Node_Status, progress: term.Progres
 	switch {
 	case ws.attention:
 		st = .Waiting
-	case running:
+	case ws.agent_at == .Idle:
+		st = .Done
+	case running, ws.agent_at == .Working:
 		st = .Running
 	case ws.has_exit:
 		st = .Done if ws.exit_code == 0 else .Failed

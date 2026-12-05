@@ -308,6 +308,7 @@ pane_events :: proc(app: ^App, p: ^Pane) {
 		ws.exit_code = sh.exit_code
 		ws.has_exit = true
 		ws.finished += 1
+		ws.agent_at = .None
 		ws.duration = time.tick_since(p.cmd_tick) if p.cmd_tick != {} else 0
 		record_command(ws, string(sh.command[:]), p.cmd_time, ws.duration, sh.exit_code)
 		watch_repeat(app, ws)
@@ -566,6 +567,7 @@ main :: proc() {
 	if filepath.base(os.args[0]) == SHIM_NAME do os.exit(shim_main(args))
 	if len(args) > 0 && args[0] == "ctl" do os.exit(ctl_client(args[1:]))
 	if len(args) > 0 && args[0] == "run" do os.exit(run_client(args[1:]))
+	if len(args) > 0 && args[0] == "mcp" do os.exit(mcp_main())
 	app.cfg_file = strings.clone(config_path())
 	defer {
 		delete(app.cfg_file)

@@ -1,0 +1,223 @@
+package main
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+// votty mcp: votty ctl as typed tools over the model context protocol on stdio
+
+Mcp_Param :: struct {
+	name:     string,
+	kind:     string, // string, integer, number, boolean or array (of strings)
+	doc:      string,
+	flag:     string, // empty: positional; "--": everything after it
+	required: bool,
+}
+
+Mcp_Tool :: struct {
+	name:   string,
+	doc:    string,
+	cmd:    []string,
+	params: []Mcp_Param,
+}
+
+@(private = "file")
+NODE :: Mcp_Param{"node", "string", "node id or name; self is the node you run in", "", true}
+
+MCP_TOOLS := [?]Mcp_Tool {
+	{"list", "every node with status, program, branch, cwd and note", {"list", "--json"}, {{"tag", "string", "only nodes with this tag", "--tag", false}}},
+	{"status", "one node in detail, including a read cursor and the branch's changes", {"status", "--json"}, {NODE}},
+	{"history", "commands a node ran, with exit codes and durations", {"history", "--json"}, {NODE, {"limit", "integer", "how many", "--limit", false}}},
+	{"new", "open a node and return its id", {"new"}, {
+			{"name", "string", "node name", "--name", false},
+			{"cwd", "string", "working directory", "--cwd", false},
+			{"worktree", "string", "give it its own git worktree on this branch (empty for a generated one)", "--worktree", false},
+			{"agent", "boolean", "route the commands its programs run into a runs node", "--agent", false},
+			{"background", "boolean", "do not switch to it", "--bg", false},
+			{"command", "array", "program and arguments to run instead of a shell", "--", false},
+		}},
+	{"send", "type text into a node", {"send"}, {
+			NODE,
+			{"text", "string", "text to type", "", true},
+			{"enter", "boolean", "press Enter after it", "--enter", false},
+			{"wait", "boolean", "return when the command finishes, failing when it fails", "--wait", false},
+		}},
+	{"paste", "bracketed paste into a node, safe for multi-line text", {"paste"}, {NODE, {"text", "string", "text to paste", "", true}, {"enter", "boolean", "press Enter after it", "--enter", false}}},
+	{"read", "text of a node: the screen, the last command's output, or lines after a cursor", {"read", "--json"}, {
+			NODE,
+			{"last", "boolean", "only the last finished command's output", "--last", false},
+			{"lines", "integer", "the last N lines", "--lines", false},
+			{"since", "integer", "lines after this cursor", "--since", false},
+		}},
+	{"wait", "block until the node's next command finishes or it is quiet", {"wait"}, {NODE, {"idle", "number", "seconds of quiet that count as done", "--idle", false}, {"timeout", "number", "give up after seconds", "--timeout", false}}},
+	{"notify", "flag a node as needing the user, with a message", {"notify"}, {NODE, {"text", "string", "message", "", true}}},
+	{"ask", "ask the user a question and block until answered", {"ask"}, {
+			NODE,
+			{"question", "string", "the question", "", true},
+			{"options", "string", "comma separated choices", "--options", false},
+			{"timeout", "number", "give up after seconds", "--timeout", false},
+		}},
+	{"answer", "answer another node's pending question", {"answer"}, {NODE, {"text", "string", "the answer or an option number", "", true}}},
+	{"board_set", "write a shared board entry", {"board", "set"}, {{"key", "string", "entry name", "", true}, {"text", "string", "content", "", true}}},
+	{"board_get", "read a shared board entry", {"board", "get"}, {{"key", "string", "entry name", "", true}}},
+	{"board_list", "every shared board entry", {"board", "list", "--json"}, {}},
+	{"link", "add an edge: pipe, or after with the command to run in the target", {"link"}, {
+			{"from", "string", "source node", "", true},
+			{"to", "string", "target node", "", true},
+			{"kind", "string", "pipe or after", "", true},
+			{"command", "string", "command for an after link", "", false},
+		}},
+	{"tag", "add tags to a node", {"tag"}, {NODE, {"tags", "array", "tags", "", true}}},
+	{"watch", "flag a node as stuck when silent, slow or failing repeatedly", {"watch"}, {
+			NODE,
+			{"quiet", "string", "busy but silent this long, like 10m", "--quiet", false},
+			{"max", "string", "one command running this long", "--max", false},
+			{"repeat", "integer", "the same command failing this many times", "--repeat", false},
+		}},
+	{"review", "open a node paging this node's changes for the user", {"review"}, {NODE, {"base", "string", "base branch", "--base", false}}},
+	{"close", "close a node", {"close"}, {NODE}},
+}
+
+@(private = "file")
+mcp_argv :: proc(t: Mcp_Tool, a: json.Object) -> (argv: []string, err: string) {
+	out := make([dynamic]string, context.temp_allocator)
+	tail := make([dynamic]string, context.temp_allocator)
+	append(&out, ..t.cmd)
+	flags := make([dynamic]string, context.temp_allocator)
+	for p in t.params {
+		v, has := a[p.name]
+		if !has || v == nil {
+			if p.required do return nil, fmt.tprintf("missing %s", p.name)
+			continue
+		}
+		words := make([dynamic]string, context.temp_allocator)
+		#partial switch x in v {
+		case json.String:
+			append(&words, string(x))
+		case json.Integer:
+			append(&words, fmt.tprintf("%d", x))
+		case json.Float:
+			append(&words, fmt.tprintf("%v", x))
+		case json.Boolean:
+			if x do append(&flags, p.flag)
+			continue
+		case json.Array:
+			for e in x {
+				s, ok := e.(json.String)
+				if !ok do return nil, fmt.tprintf("%s takes strings", p.name)
+				append(&words, string(s))
+			}
+		case:
+			return nil, fmt.tprintf("bad %s", p.name)
+		}
+		switch p.flag {
+		case "":
+			append(&out, ..words[:])
+		case "--":
+			append(&tail, "--")
+			append(&tail, ..words[:])
+		case:
+			append(&flags, p.flag)
+			for w in words do if w != "" do append(&flags, w)
+		}
+	}
+	append(&out, ..flags[:])
+	append(&out, ..tail[:])
+	return out[:], ""
+}
+
+@(private = "file")
+mcp_tools_json :: proc() -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"tools":[`)
+	for t, i in MCP_TOOLS {
+		if i > 0 do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, `{{"name":%s,"description":%s,"inputSchema":{{"type":"object","properties":{{`, to_json(t.name), to_json(t.doc))
+		req := make([dynamic]string, context.temp_allocator)
+		for p, j in t.params {
+			if j > 0 do strings.write_byte(&sb, ',')
+			items := `,"items":{"type":"string"}` if p.kind == "array" else ""
+			fmt.sbprintf(&sb, `%s:{{"type":%s,"description":%s%s}}`, to_json(p.name), to_json(p.kind), to_json(p.doc), items)
+			if p.required do append(&req, to_json(p.name))
+		}
+		fmt.sbprintf(&sb, `}},"required":[%s]}}}}`, strings.join(req[:], ",", context.temp_allocator))
+	}
+	strings.write_string(&sb, "]}")
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+mcp_answer :: proc(msg: json.Object) -> (result: string, err: string) {
+	method, _ := msg["method"].(json.String)
+	params, _ := msg["params"].(json.Object)
+	switch method {
+	case "initialize":
+		version, _ := params["protocolVersion"].(json.String)
+		if version == "" do version = "2025-06-18"
+		return fmt.tprintf(`{{"protocolVersion":%s,"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"votty","version":"1"}}}}`, to_json(string(version))), ""
+	case "ping":
+		return "{}", ""
+	case "tools/list":
+		return mcp_tools_json(), ""
+	case "tools/call":
+		name, _ := params["name"].(json.String)
+		args, _ := params["arguments"].(json.Object)
+		for t in MCP_TOOLS {
+			if t.name != name do continue
+			argv, aerr := mcp_argv(t, args)
+			ok: bool
+			body := aerr
+			if aerr == "" {
+				fixed, perr := ctl_prepare(argv)
+				body = perr
+				if perr == "" do ok, body = ctl_call(fixed)
+			}
+			if body == "" do body = "ok"
+			return fmt.tprintf(`{{"content":[{{"type":"text","text":%s}}],"isError":%v}}`, to_json(body), !ok), ""
+		}
+		return "", fmt.tprintf("unknown tool %q", name)
+	}
+	return "", "method not found"
+}
+
+mcp_main :: proc() -> int {
+	buf: [65536]u8
+	pending := make([dynamic]u8)
+	defer delete(pending)
+	for {
+		n, rerr := os.read(os.stdin, buf[:])
+		if rerr != nil || n <= 0 do return 0
+		append(&pending, ..buf[:n])
+		for {
+			nl := strings.index_byte(string(pending[:]), '\n')
+			if nl < 0 do break
+			line := strings.trim_space(string(pending[:nl]))
+			if line != "" do mcp_message(line)
+			remove_range(&pending, 0, nl + 1)
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(private = "file")
+mcp_message :: proc(line: string) {
+	v, perr := json.parse(transmute([]u8)line, parse_integers = true, allocator = context.temp_allocator)
+	msg, ok := v.(json.Object)
+	if perr != nil || !ok {
+		os.write_string(os.stdout, `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}` + "\n")
+		return
+	}
+	id, has_id := msg["id"]
+	if !has_id do return
+	idj, _ := json.marshal(id, allocator = context.temp_allocator)
+	result, err := mcp_answer(msg)
+	out: string
+	if err != "" {
+		out = fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32601,"message":%s}}}}`, string(idj), to_json(err))
+	} else {
+		out = fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, string(idj), result)
+	}
+	os.write_string(os.stdout, out)
+	os.write_string(os.stdout, "\n")
+}

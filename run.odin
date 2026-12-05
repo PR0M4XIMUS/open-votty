@@ -3,6 +3,7 @@ package main
 import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/linux"
 import "core:sys/posix"
@@ -368,7 +369,10 @@ shim_main :: proc(args: []string) -> int {
 		break
 	}
 	inside := os.get_env("VOTTY_IN_RUN", context.temp_allocator) != ""
-	if has_c && !inside {
+	// votty's own commands (hooks, ctl, mcp) never get a runs tab
+	words := strings.fields(script, context.temp_allocator)
+	own := len(words) > 0 && filepath.base(words[0]) == "votty"
+	if has_c && !inside && !own {
 		if fd := ctl_open(); fd >= 0 {
 			argv := make([dynamic]string, context.temp_allocator)
 			append(&argv, real)
