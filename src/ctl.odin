@@ -1248,9 +1248,12 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 	switch event {
 	case "SessionStart":
 		ws.agent_at = .Idle
+		if text != "" do set_resume(ws, fmt.tprintf("claude --resume %s", text))
 	case "Screen":
 		ws.agent_at = .Idle
 		ws.screen_agent = true
+		// shortcut: codex filters --last by directory, so two codex nodes in one directory resume the same one
+		set_resume(ws, "codex resume --last")
 	case "UserPromptSubmit":
 		// hooks from a project and from the plugin can both report the same turn
 		if ws.agent_at == .Working do return done()
@@ -1288,6 +1291,7 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 	case "SessionEnd":
 		ws.agent_at = .None
 		ws.screen_agent = false
+		clear(&ws.resume)
 	case:
 		return fail("unknown agent event %q", event)
 	}

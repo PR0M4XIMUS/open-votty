@@ -56,6 +56,9 @@ Workspace :: struct {
 	turn_time: time.Time,
 	fx:        Node_Fx,
 	tokens:    int, // the agent's session so far: input, output and cache writes
+	resume:     [dynamic]u8, // the command that brings the agent's conversation back after a restart
+	resume_tab: int,
+	resume_due: bool, // typed into resume_tab once its shell shows a prompt
 }
 
 Agent_State :: enum u8 {
@@ -157,6 +160,7 @@ stuck :: proc(app: ^App, ws: ^Workspace, why: string) {
 watch_tick :: proc(app: ^App) {
 	for ws in app.spaces {
 		if ws.screen_agent do screen_state(app, ws)
+		if ws.resume_due do resume_agent(app, ws)
 		w := &ws.watch
 		if w.quiet == 0 && w.max == 0 do continue
 		t := ws.tabs[ws.cur]
@@ -313,6 +317,7 @@ free_space :: proc(ws: ^Workspace) {
 	delete(ws.tabs)
 	delete(ws.name)
 	delete(ws.note)
+	delete(ws.resume)
 	free(ws)
 }
 
@@ -857,4 +862,22 @@ codex_request :: proc(screen: string) -> string {
 		if strings.has_prefix(l, "$ ") do return l
 	}
 	return "codex asks for approval"
+}
+
+set_resume :: proc(ws: ^Workspace, command: string) {
+	clear(&ws.resume)
+	append(&ws.resume, command)
+	ws.resume_tab = ws.cur
+}
+
+@(private = "file")
+resume_agent :: proc(app: ^App, ws: ^Workspace) {
+	if ws.resume_tab >= len(ws.tabs) || len(ws.resume) == 0 {
+		ws.resume_due = false
+		return
+	}
+	t := ws.tabs[ws.resume_tab]
+	if t.focus == nil || t.focus.pane.vt.shell.state != .Prompt do return
+	ws.resume_due = false
+	term.pty_write(t.focus.pane.pty, transmute([]u8)fmt.tprintf("%s\r", string(ws.resume[:])))
 }

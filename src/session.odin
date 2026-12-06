@@ -14,6 +14,7 @@ import "term"
 //   tag ID TAG | watch ID QUIET_NS MAX_NS REPEAT TOKENS | board KEY TEXT
 //   task ID STATE NODE TAG AFTER TEXT RESULT
 //   rule ID EVENT TARGET MAX FIRED COMMAND...
+//   resume ID TAB COMMAND      an agent to bring back in that tab
 //   current ID
 session_path :: proc(allocator := context.temp_allocator) -> string {
 	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
@@ -97,6 +98,11 @@ session_save :: proc(app: ^App) {
 		}
 		if w := ws.watch; w.quiet > 0 || w.max > 0 || w.repeat > 0 || w.tokens > 0 {
 			fmt.sbprintf(&sb, "watch\t%d\t%d\t%d\t%d\t%d\n", ws.id, i64(w.quiet), i64(w.max), w.repeat, w.tokens)
+		}
+		if ws.agent_at != .None && len(ws.resume) > 0 {
+			fmt.sbprintf(&sb, "resume\t%d\t%d", ws.id, ws.resume_tab)
+			field(&sb, string(ws.resume[:]))
+			strings.write_byte(&sb, '\n')
 		}
 		for t in ws.tabs {
 			strings.write_string(&sb, "tab")
@@ -292,6 +298,14 @@ session_load :: proc(app: ^App) -> bool {
 			mx, _ := strconv.parse_int(f[4])
 			fired, _ := strconv.parse_int(f[5])
 			if rid, _ := rule_add(app, id, unfield(f[2]), unfield(f[3]), action, mx); rid > 0 do app.rules[len(app.rules) - 1].fired = fired
+		case "resume":
+			if len(f) < 4 do continue
+			id, _ := strconv.parse_int(f[1])
+			ws := space_of(app, id)
+			if ws == nil do continue
+			ws.resume_tab, _ = strconv.parse_int(f[2])
+			append(&ws.resume, unfield(f[3]))
+			ws.resume_due = true
 		case "current":
 			if len(f) > 1 do current, _ = strconv.parse_int(f[1])
 		}

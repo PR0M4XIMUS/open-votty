@@ -187,6 +187,7 @@ hook_client :: proc(args: []string) -> int {
 	case "SessionStart":
 		// stdout of this hook becomes part of Claude's context
 		fmt.println(SESSION_NOTE)
+		text, _ = in_obj["session_id"].(json.String)
 	case "PreToolUse":
 		text, _ = in_obj["tool_name"].(json.String)
 	case "Notification":
