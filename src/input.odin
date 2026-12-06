@@ -601,7 +601,12 @@ update_hover :: proc(app: ^App) {
 // hands a url to xdg-open in a detached grandchild so nothing is left to reap
 open_url :: proc(url: string) {
 	if url == "" || url[0] == '-' do return
-	argv := [3]cstring{"xdg-open", strings.clone_to_cstring(url, context.temp_allocator), nil}
+	spawn_detached({"xdg-open", url})
+}
+
+spawn_detached :: proc(args: []string) {
+	argv := make([]cstring, len(args) + 1, context.temp_allocator)
+	for a, i in args do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	pid := posix.fork()
 	if pid < 0 do return
 	if pid == 0 {

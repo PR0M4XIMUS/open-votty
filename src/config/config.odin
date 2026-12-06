@@ -86,6 +86,7 @@ Config :: struct {
 	run_tabs:      int,
 	max_agents:    int, // agent nodes the task queue keeps busy at once; 0 no limit
 	animations:    bool,
+	notify:        bool, // desktop notifications while the window is not focused
 	env:           [dynamic]string, // KEY=value for every pane
 	theme:         string,
 	sources:       [dynamic]string, // files this config was read from
@@ -136,6 +137,7 @@ SETTINGS := [?]Setting {
 	{"run_tabs", "1..100", "finished commands kept in a runs node", true},
 	{"max_agents", "0..100", "agent nodes the task queue keeps working at once, 0 for no limit", true},
 	{"animations", "true or false", "move the overview, cards and edges smoothly", true},
+	{"notify", "true or false", "desktop notifications when a node needs you or every agent is done", true},
 	{"image_memory", "1..16384", "megabytes of images across all panes", true},
 	{"shell", "path", "default shell for new panes", true},
 	{"working_directory", "path", "where the first node starts", true},
@@ -293,6 +295,7 @@ config_defaults :: proc(c: ^Config) {
 	c.word_chars = strings.clone(term.WORD_CHARS)
 	c.run_tabs = 8
 	c.animations = true
+	c.notify = true
 	for d in DEFAULT_BINDINGS {
 		b, _ := parse_keys(d.keys)
 		b.action = d.action
@@ -459,6 +462,8 @@ config_apply :: proc(c: ^Config, key, val: string) -> bool {
 		c.image_memory = v << 20
 	case key == "restore_session":
 		c.restore = parse_bool(val) or_return
+	case key == "notify":
+		c.notify = parse_bool(val) or_return
 	case key == "shell_integration":
 		c.integration = parse_bool(val) or_return
 	case key == "stats":
@@ -661,6 +666,8 @@ config_value :: proc(c: ^Config, key: string) -> (string, bool) {
 		return num(c.height), true
 	case "restore_session":
 		return yes(c.restore), true
+	case "notify":
+		return yes(c.notify), true
 	case "platform":
 		return c.platform, true
 	case "persistent_buffers":

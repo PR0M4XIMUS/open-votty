@@ -256,6 +256,7 @@ send_all :: proc(conn: posix.FD, s: string) -> bool {
 // tells every subscriber about something that happened to a node
 emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	rules_notice(app, kind, ws, extra)
+	desktop_notice(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -1289,4 +1290,18 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 		return fail("unknown agent event %q", event)
 	}
 	return done()
+}
+
+// a desktop notification when something needs the user and they are looking elsewhere
+desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
+	if !app.cfg.notify || app.focused do return
+	name := string(ws.name[:])
+	switch kind {
+	case "attention", "stuck", "ask", "notify", "permission":
+		spawn_detached({"notify-send", "-a", "votty", "-u", "critical", fmt.tprintf("%s needs you", name), extra})
+	case "finished":
+		if ws.agent_at == .None do return
+		for o in app.spaces do if o.agent_at == .Working do return
+		spawn_detached({"notify-send", "-a", "votty", "every agent is done", fmt.tprintf("%s finished last", name)})
+	}
 }
