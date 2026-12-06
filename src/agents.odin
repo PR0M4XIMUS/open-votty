@@ -116,7 +116,7 @@ self_exe :: proc() -> string {
 @(private = "file")
 find_real :: proc(name, bin: string) -> string {
 	return fmt.tprintf(
-		"real=; IFS=:; for d in $PATH; do [ \"$d\" = '%s' ] && continue; [ -x \"$d/%s\" ] && {{ real=$d/%s; break; }}; done; unset IFS\n[ -n \"$real\" ] || {{ echo 'votty: %s is not installed' >&2; exit 127; }}\n",
+		"real=; IFS=:; for d in $PATH; do case \"$d\" in '%s'|*/votty-[0-9]*/bin) continue;; esac; [ -x \"$d/%s\" ] && {{ real=$d/%s; break; }}; done; unset IFS\n[ -n \"$real\" ] || {{ echo 'votty: %s is not installed' >&2; exit 127; }}\n",
 		bin, name, name, name,
 	)
 }
