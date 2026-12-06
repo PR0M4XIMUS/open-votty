@@ -218,6 +218,8 @@ Question :: struct {
 	options: [dynamic]string,
 	answer:  [dynamic]u8,
 	done:    bool,
+	permission: bool, // an agent asks to run a tool; opening the node hands it back to the agent's own prompt
+	codex:      bool, // answered by keys into codex's approval prompt instead of a waiting client
 }
 
 question_clear :: proc(q: ^Question) {
@@ -225,6 +227,7 @@ question_clear :: proc(q: ^Question) {
 	clear(&q.options)
 	clear(&q.text)
 	q.serial = 0
+	q.permission, q.codex = false, false
 }
 
 // gives the pending question its answer; the waiting ctl client gets it on the next pass
@@ -643,8 +646,13 @@ switch_tab :: proc(app: ^App, i: int) {
 switch_space :: proc(app: ^App, i: int) {
 	if len(app.spaces) == 0 do return
 	app.space = (i + len(app.spaces)) % len(app.spaces)
+	ws := app.spaces[app.space]
+	if ws.ask.permission && !ws.ask.done {
+		if ws.ask.codex do question_clear(&ws.ask)
+		else do answer_question(app, ws, "terminal")
+	}
 	// looking at a node acknowledges what happened there
-	app.spaces[app.space].attention = false
+	ws.attention = false
 	layout(app)
 }
 
@@ -809,10 +817,25 @@ screen_state :: proc(app: ^App, ws: ^Workspace) {
 	screen := term.selection_text(vt, {top, 0}, {term.last_line(vt), vt.cols - 1}, context.temp_allocator)
 	// an approval prompt waits for the user
 	asking := strings.contains(screen, "esc to cancel")
+	q := &ws.ask
+	if q.codex && q.done {
+		node_input(app, ws, transmute([]u8)string("\r" if string(q.answer[:]) == "allow" else "\x1b"))
+		question_clear(q)
+	}
 	if asking != ws.screen_asking {
 		ws.screen_asking = asking
-		if asking do agent_event(app, ws, "Notification", "asks for approval")
-		else do ws.attention = false
+		if asking && q.serial == 0 {
+			app.ask_seq += 1
+			q.serial, q.done, q.permission, q.codex = app.ask_seq, false, true, true
+			append(&q.text, codex_request(screen))
+			append(&q.options, strings.clone("allow"), strings.clone("deny"))
+			ws.attention = true
+			set_note(ws, string(q.text[:]))
+			emit_event(app, "permission", ws, string(q.text[:]))
+		} else if !asking {
+			if q.codex do question_clear(q)
+			ws.attention = false
+		}
 	}
 	working := asking || strings.contains(screen, "esc to interrupt")
 	if working {
@@ -823,4 +846,15 @@ screen_state :: proc(app: ^App, ws: ^Workspace) {
 		if ws.screen_miss >= 2 do agent_event(app, ws, "Stop", "")
 	}
 	app.dirty = true
+}
+
+// the command or change codex wants approved, from its prompt
+@(private = "file")
+codex_request :: proc(screen: string) -> string {
+	s := screen
+	for line in strings.split_lines_iterator(&s) {
+		l := strings.trim_space(line)
+		if strings.has_prefix(l, "$ ") do return l
+	}
+	return "codex asks for approval"
 }

@@ -773,6 +773,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "ask":
 		opts_s, has_opts := option(&args, "--options")
 		timeout_s, has_timeout := option(&args, "--timeout")
+		permission := flag(&args, "--permission")
 		rest = args[1:]
 		if len(rest) < 1 do return fail("usage: ask NODE QUESTION [--options A,B] [--timeout S]")
 		if ws.ask.serial != 0 do return fail("node %s is already asking", string(ws.name[:]))
@@ -780,6 +781,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		q := &ws.ask
 		q.serial = app.ask_seq
 		q.done = false
+		q.permission = permission
 		append(&q.text, strings.join(rest, " ", context.temp_allocator))
 		if has_opts {
 			for part in strings.split_iterator(&opts_s, ",") {
@@ -795,7 +797,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		}
 		ws.attention = true
 		set_note(ws, string(q.text[:]))
-		emit_event(app, "ask", ws, string(q.text[:]))
+		emit_event(app, "permission" if permission else "ask", ws, string(q.text[:]))
 		if !app.focused do glfw.RequestWindowAttention(app.win)
 		return {ok = true, wait = w}
 	case "snapshot":

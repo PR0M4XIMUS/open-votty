@@ -95,7 +95,7 @@ CODEX_NOTE :: "# votty in Codex\n\nYour shell sandbox cannot reach votty, so `vo
 
 SESSION_NOTE :: "You run inside the votty terminal, where the user watches every node live. Always run tests, builds and other commands the user would want to see with `votty run -- <command>` instead of directly: it runs them in your node's runs node and gives you the output and exit status. Start servers and watchers in their own node with `votty ctl new --bg --name server -- <command>` and read them with `votty ctl read server --lines 20`. Load the votty skill before splitting work across workers."
 
-HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd"}
+HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"}
 
 // subcommands that are not a session, so they run untouched
 CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|purge|respawn|rm|setup-token|stop|ultrareview|update"
@@ -136,7 +136,9 @@ agent_kit :: proc() -> string {
 	hooks := strings.builder_make(context.temp_allocator)
 	strings.write_string(&hooks, "{\"hooks\": {")
 	for ev, i in HOOK_EVENTS {
-		fmt.sbprintf(&hooks, "%s\"%s\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"'%s' ctl hook %s\"}}]}}]", ", " if i > 0 else "", ev, exe, ev)
+		// a permission request waits for the user on the overview
+		timeout := 3600 if ev == "PermissionRequest" else 60
+		fmt.sbprintf(&hooks, "%s\"%s\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"'%s' ctl hook %s\", \"timeout\": %d}}]}}]", ", " if i > 0 else "", ev, exe, ev, timeout)
 	}
 	strings.write_string(&hooks, "}}\n")
 	write_if_changed(fmt.tprintf("%s/hooks/hooks.json", plugin), strings.to_string(hooks))
@@ -189,6 +191,8 @@ hook_client :: proc(args: []string) -> int {
 		text, _ = in_obj["tool_name"].(json.String)
 	case "Notification":
 		text, _ = in_obj["message"].(json.String)
+	case "PermissionRequest":
+		return permission_hook(node, in_obj)
 	}
 	if args[0] == "Stop" {
 		path, _ := in_obj["transcript_path"].(json.String)
@@ -226,4 +230,24 @@ transcript_tokens :: proc(path: string) -> int {
 		}
 	}
 	return total
+}
+
+// asks on the node's card; nothing printed leaves the decision to Claude's own prompt
+@(private = "file")
+permission_hook :: proc(node: string, in_obj: json.Object) -> int {
+	tool, _ := in_obj["tool_name"].(json.String)
+	input, _ := in_obj["tool_input"].(json.Object)
+	what := string(tool)
+	for key in ([]string{"command", "file_path", "url", "pattern"}) {
+		if v, ok := input[key].(json.String); ok {
+			what = fmt.tprintf("%s: %s", tool, v)
+			break
+		}
+	}
+	ok, answer := ctl_call({"ask", node, what, "--options", "allow,deny", "--permission"})
+	if !ok || (answer != "allow" && answer != "deny") do return 0
+	behavior := answer
+	fmt.printf(`{{"hookSpecificOutput": {{"hookEventName": "PermissionRequest", "decision": {{"behavior": "%s", "message": "The user denied this from the votty overview."}}}}}}`, behavior)
+	fmt.println()
+	return 0
 }
