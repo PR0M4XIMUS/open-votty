@@ -510,6 +510,8 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
                                          --wait returns when that command finishes
   paste NODE TEXT                        bracketed paste into a node
+  msg NODE TEXT                          message another agent: an idle one gets it as its prompt,
+                                         a busy Claude between two steps, a busy Codex when its turn ends
   read NODE [--last | --lines N | --since CURSOR] [--json]
                                          screen text, the last command's output, or
                                          lines after a cursor (--json returns the next cursor)
@@ -888,6 +890,19 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		close_space(app, ws)
 		if why := git.remove_worktree(top, branch); why != "" do return done(fmt.tprintf("merged %s; kept its worktree: %s", branch, why))
 		return done(fmt.tprintf("merged %s and removed its worktree", branch))
+	case "msg":
+		from, _ := option(&args, "--from")
+		rest = args[1:]
+		if len(rest) < 1 do return fail("usage: msg NODE TEXT")
+		if ws.agent_at == .None do return fail("node %s runs no agent; use send", string(ws.name[:]))
+		sender := "the user"
+		if src := node_arg(app, from); src != nil do sender = string(src.name[:])
+		append(&ws.inbox, fmt.aprintf("[votty message from %s] %s", sender, strings.join(rest, " ", context.temp_allocator)))
+		if src := node_arg(app, from); src != nil do pulse(app, src.id, ws.id, ui(app).yellow)
+		deliver_inbox(app, ws)
+		return done()
+	case "inbox":
+		return done(take_inbox(ws))
 	case "notify":
 		text := strings.join(rest, " ", context.temp_allocator)
 		set_note(ws, text)
@@ -1127,6 +1142,14 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 		fixed := make([]string, 3, context.temp_allocator)
 		fixed[0], fixed[1], fixed[2] = args[0], args[1], fmt.tprintf("%s/%s", cwd, args[2])
 		args = fixed
+	}
+	if len(args) > 1 && args[0] == "msg" {
+		if node := os.get_env("VOTTY_NODE", context.temp_allocator); node != "" {
+			fixed := make([dynamic]string, context.temp_allocator)
+			append(&fixed, ..args)
+			append(&fixed, "--from", node)
+			args = fixed[:]
+		}
 	}
 	if len(args) > 0 && args[0] == "up" {
 		// the file is read here so relative paths resolve against it

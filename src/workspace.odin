@@ -59,6 +59,7 @@ Workspace :: struct {
 	resume:     [dynamic]u8, // the command that brings the agent's conversation back after a restart
 	resume_tab: int,
 	resume_due: bool, // typed into resume_tab once its shell shows a prompt
+	inbox:      [dynamic]string, // messages from other nodes the agent has not seen yet
 }
 
 Agent_State :: enum u8 {
@@ -161,6 +162,7 @@ watch_tick :: proc(app: ^App) {
 	for ws in app.spaces {
 		if ws.screen_agent do screen_state(app, ws)
 		if ws.resume_due do resume_agent(app, ws)
+		if len(ws.inbox) > 0 do deliver_inbox(app, ws)
 		w := &ws.watch
 		if w.quiet == 0 && w.max == 0 do continue
 		t := ws.tabs[ws.cur]
@@ -318,6 +320,8 @@ free_space :: proc(ws: ^Workspace) {
 	delete(ws.name)
 	delete(ws.note)
 	delete(ws.resume)
+	for m in ws.inbox do delete(m)
+	delete(ws.inbox)
 	free(ws)
 }
 
@@ -880,4 +884,22 @@ resume_agent :: proc(app: ^App, ws: ^Workspace) {
 	if t.focus == nil || t.focus.pane.vt.shell.state != .Prompt do return
 	ws.resume_due = false
 	term.pty_write(t.focus.pane.pty, transmute([]u8)fmt.tprintf("%s\r", string(ws.resume[:])))
+}
+
+// an idle agent gets its messages as its next prompt; a busy one picks them up from its hooks
+deliver_inbox :: proc(app: ^App, ws: ^Workspace) {
+	if ws.agent_at != .Idle || ws.ask.serial != 0 do return
+	t := ws.tabs[ws.cur]
+	if t == nil || t.focus == nil do return
+	out := make([dynamic]u8, context.temp_allocator)
+	term.encode_paste(t.focus.pane.vt, take_inbox(ws), &out)
+	append(&out, '\r')
+	term.pty_write(t.focus.pane.pty, out[:])
+}
+
+take_inbox :: proc(ws: ^Workspace) -> string {
+	text := strings.join(ws.inbox[:], "\n\n", context.temp_allocator)
+	for m in ws.inbox do delete(m)
+	clear(&ws.inbox)
+	return text
 }

@@ -23,6 +23,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 - **Worker**: your first message came from another node (it starts with "Task" or says you are a
   votty worker). Do only that task, in your own directory. Commit your work on your branch when
   it is done. If you were given a task id, finish with ` + "`votty ctl task done ID --result \"<one line>\"`" + `.
+  To ask or tell the lead something, ` + "`votty ctl msg LEAD \"<text>\"`" + ` (the node named in your task).
   Never type into other nodes, never merge.
 - **Lead**: the user talks to you directly. You plan, do small things yourself, and hand
   independent parts to workers. The steps below are for the lead.
@@ -34,7 +35,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 2. **Write the plan** where the user sees it: ` + "`votty ctl board set plan \"api: rate limit | ui: settings page\"`" + `.
 3. **Start a worker per part**, each on its own worktree and branch, with the task in its first prompt:
    ` + "```" + `
-   votty ctl new --bg --name api --worktree feat/api --agent -- claude "You are a votty worker. Task: <what, where, how to check it>. Commit on your branch when done."
+   votty ctl new --bg --name api --worktree feat/api --agent -- claude "You are a votty worker; your lead is node <your node name>. Task: <what, where, how to check it>. Commit on your branch when done."
    ` + "```" + `
    Use ` + "`codex`" + ` instead of ` + "`claude`" + ` when the user asks for it. Name nodes after their part.
    A new worktree can make the agent ask whether to trust the folder. After starting workers run
@@ -50,6 +51,8 @@ every node live on the overview, with its state: running, done, failed or waitin
 5. **Follow them.** ` + "`votty ctl wait NAME --timeout 540`" + ` returns when the worker's turn or command ends;
    call it again until it is done. ` + "`votty ctl list`" + ` shows every node's state and note.
    A node in "waiting" needs the user: tell them which one (they jump there with Ctrl+Shift+A).
+   To tell a worker something while it runs, ` + "`votty ctl msg NAME \"<text>\"`" + `: it reaches the agent
+   between its steps. Never type into an agent with ` + "`send`" + `.
    Never run ` + "`votty ctl events`" + `: it streams forever.
 6. **Review.** ` + "`votty ctl status NAME --json`" + ` lists the changed files; read the diff with
    ` + "`git -C <worktree> diff main...HEAD`" + `. ` + "`votty ctl review NAME`" + ` opens it for the user.
@@ -78,6 +81,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 | ` + "`list`" + ` / ` + "`status NODE [--json]`" + ` | nodes, state, note, branch, changes |
 | ` + "`new [--name N] [--cwd D] [--bg] [--worktree BRANCH] [--agent] [-- CMD...]`" + ` | open a node, prints its id |
 | ` + "`send NODE TEXT [--enter] [--wait]`" + ` / ` + "`paste NODE TEXT`" + ` | type into a node |
+| ` + "`msg NODE TEXT`" + ` | message an agent node, delivered between its steps |
 | ` + "`read NODE --last`" + ` / ` + "`read NODE --lines N`" + ` | its last command's output, or its screen |
 | ` + "`wait NODE [--idle S] [--timeout S]`" + ` | until its next command or agent turn ends |
 | ` + "`history NODE`" + ` | commands and turns it ran, with exit codes |
@@ -95,15 +99,15 @@ CODEX_NOTE :: "# votty in Codex\n\nYour shell sandbox cannot reach votty, so `vo
 
 SESSION_NOTE :: "You run inside the votty terminal, where the user watches every node live. Always run tests, builds and other commands the user would want to see with `votty run -- <command>` instead of directly: it runs them in your node's runs node and gives you the output and exit status. Start servers and watchers in their own node with `votty ctl new --bg --name server -- <command>` and read them with `votty ctl read server --lines 20`. Load the votty skill before splitting work across workers."
 
-HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"}
+HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"}
 
 // subcommands that are not a session, so they run untouched
 CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|purge|respawn|rm|setup-token|stop|ultrareview|update"
 CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help"
 
 // read only votty commands claude may run without asking
-CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints"}
-CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints"}
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8
@@ -194,6 +198,20 @@ hook_client :: proc(args: []string) -> int {
 		text, _ = in_obj["message"].(json.String)
 	case "PermissionRequest":
 		return permission_hook(node, in_obj)
+	case "PostToolUse":
+		if ok, msgs := ctl_call({"inbox", node}); ok && msgs != "" do print_hook_json(struct {
+				hookSpecificOutput: Hook_Context,
+			}{Hook_Context{"PostToolUse", msgs}})
+		return 0
+	}
+	// messages that arrive as the turn ends keep the agent going
+	if args[0] == "Stop" {
+		if ok, msgs := ctl_call({"inbox", node}); ok && msgs != "" {
+			print_hook_json(struct {
+				decision, reason: string,
+			}{"block", msgs})
+			return 0
+		}
 	}
 	if args[0] == "Stop" {
 		path, _ := in_obj["transcript_path"].(json.String)
@@ -251,4 +269,15 @@ permission_hook :: proc(node: string, in_obj: json.Object) -> int {
 	fmt.printf(`{{"hookSpecificOutput": {{"hookEventName": "PermissionRequest", "decision": {{"behavior": "%s", "message": "The user denied this from the votty overview."}}}}}}`, behavior)
 	fmt.println()
 	return 0
+}
+
+Hook_Context :: struct {
+	hookEventName:     string,
+	additionalContext: string,
+}
+
+@(private = "file")
+print_hook_json :: proc(out: any) {
+	data, err := json.marshal(out, allocator = context.temp_allocator)
+	if err == nil do fmt.println(string(data))
 }
