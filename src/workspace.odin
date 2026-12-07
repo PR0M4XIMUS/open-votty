@@ -815,6 +815,18 @@ open_review :: proc(app: ^App, ws: ^Workspace, base: string) -> (^Workspace, str
 	return rv, ""
 }
 
+// a node paging what the agent changed in one turn, 1 being the newest
+open_turn_diff :: proc(app: ^App, ws: ^Workspace, n: int) -> (^Workspace, string) {
+	dir := node_dir(ws)
+	from, to, label, ok := git.turn_range(dir, ws.id, n)
+	if !ok do return nil, "no agent turn saved for this node yet"
+	cmd := []string{"git", "-C", dir, "-c", "color.ui=always", "diff", from, to}
+	rv := new_workspace(app, dir, cmd, fmt.tprintf("%s: %s", string(ws.name[:]), label), false)
+	if rv == nil do return nil, "cannot open the diff node"
+	rv.pos = ws.pos + {0, 380}
+	return rv, ""
+}
+
 // codex shows "esc to interrupt" while it works and "esc to cancel" while it asks;
 // two quiet checks in a row end the turn
 @(private = "file")

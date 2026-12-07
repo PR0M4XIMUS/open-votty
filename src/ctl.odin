@@ -542,6 +542,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   checkpoint NODE [LABEL] | checkpoints NODE [--json] | rollback NODE N
                                          save, list and restore the node's working tree; agents
                                          with hooks get one after every turn
+  diff NODE [N]                          what the agent changed in its Nth newest turn
   ask NODE QUESTION [--options A,B,C] [--timeout S]
                                          block until the user answers; prints the answer
   answer NODE TEXT|N                     answer a pending question (N picks an option)
@@ -859,6 +860,19 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		sha, ok := git.checkpoint(node_dir(ws), ws.id, label)
 		if !ok do return fail("cannot checkpoint: the node is not in a git repository with a commit")
 		return done(sha)
+	case "diff":
+		n := 1
+		if len(rest) > 0 {
+			v, vok := strconv.parse_int(rest[0], 10)
+			if !vok || v < 1 do return fail("usage: diff NODE [N] (1 is the newest turn)")
+			n = v
+		}
+		dir := node_dir(ws)
+		from, to, _, ok := git.turn_range(dir, ws.id, n)
+		if !ok do return fail("no turn %d saved for node %s", n, string(ws.name[:]))
+		out, code := git.run_capture({"git", "-C", dir, "diff", "--stat", "--patch", from, to})
+		if code != 0 do return fail("%s", out)
+		return done(out)
 	case "checkpoints":
 		list := git.checkpoints(node_dir(ws), ws.id)
 		if as_json do return done(to_json(list))

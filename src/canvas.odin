@@ -507,7 +507,7 @@ draw_help :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	r := &app.r
 	f := &app.f
 	ov := &app.ov
-	help := "enter open · n new · w worktree · t timeline · v review · r rename · p pipe · a after · s send · b sidebar · f fit · x close · ^⇧p commands"
+	help := "enter open · n new · w worktree · t timeline · v review · d last turn · r rename · p pipe · a after · s send · b sidebar · f fit · x close · ^⇧p commands"
 	if ov.renaming do help = "enter link · esc cancel" if ov.link.to != 0 else "enter save · esc cancel"
 	if ov.answering do help = "enter send · esc cancel"
 	if !ov.renaming && ov.sel != nil && ov.sel.ask.serial != 0 do help = "1-9 answer · enter open · ^⇧a next · esc back"

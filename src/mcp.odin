@@ -86,6 +86,7 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"checkpoints", "the node's checkpoints, newest first", {"checkpoints", "--json"}, {NODE}},
 	{"rollback", "restore the node's working tree and branch to a checkpoint; the current state is saved first", {"rollback"}, {NODE, {"n", "integer", "1 is the newest checkpoint", "", true}}},
 	{"review", "open a node paging this node's changes for the user", {"review"}, {NODE, {"base", "string", "base branch", "--base", false}}},
+	{"diff", "what the agent in a node changed in one turn", {"diff"}, {NODE, {"n", "integer", "1 for the newest turn", "", false}}},
 	{"close", "close a node", {"close"}, {NODE}},
 	{"rule_on", "run a ctl command whenever a node emits an event; ok and failed match finished commands", {"on"}, {
 			{"event", "string", "finished, ok, failed, exited, stuck, attention, ask, task_done...", "", true},

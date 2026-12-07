@@ -237,3 +237,12 @@ remove_worktree :: proc(top, branch: string) -> string {
 	if out, code := run_capture({"git", "-C", main, "branch", "-d", branch}); code != 0 do return out
 	return ""
 }
+
+// the two trees around the agent's Nth newest turn: the checkpoint before it, or the commit it started from
+turn_range :: proc(dir: string, node, n: int) -> (from, to, label: string, ok: bool) {
+	list := checkpoints(dir, node)
+	if n < 1 || n > len(list) do return
+	to, label = list[n - 1].sha, list[n - 1].label
+	from = list[n].sha if n < len(list) else fmt.tprintf("%s^", to)
+	return from, to, label, true
+}

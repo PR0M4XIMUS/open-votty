@@ -90,6 +90,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 | ` + "`tag NODE TAG`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them |
 | ` + "`board set KEY TEXT`" + ` | notes on the overview for the user and every node |
 | ` + "`ask NODE QUESTION --options A,B`" + ` / ` + "`notify NODE TEXT`" + ` | get the user |
+| ` + "`diff NODE [N]`" + ` | what an agent changed in its Nth newest turn |
 | ` + "`review NODE`" + ` / ` + "`merge NODE --yes`" + ` / ` + "`checkpoints NODE`" + ` / ` + "`rollback NODE N`" + ` | git |
 | ` + "`close NODE`" + ` / ` + "`rename NODE NAME`" + ` / ` + "`focus NODE`" + ` | housekeeping |
 `
@@ -106,8 +107,8 @@ CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|impo
 CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help"
 
 // read only votty commands claude may run without asking
-CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg"}
-CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg"}
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8
