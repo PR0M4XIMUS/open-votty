@@ -80,6 +80,7 @@ App :: struct {
 	spawn_env:   []string, // extra environment for the next pane, set around a spawn
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
+	plan:        [dynamic]Plan_Item,
 	tasks:       [dynamic]Task,
 	task_seq:    int,
 	rules:       [dynamic]Rule,

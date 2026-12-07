@@ -101,6 +101,19 @@ board_free :: proc(app: ^App) {
 		delete(e.text)
 	}
 	delete(app.board)
+	for p in app.plan do delete(p.text)
+	delete(app.plan)
+}
+
+Plan_Item :: struct {
+	text: string,
+	node: int, // the node doing it; its merge ticks the item
+	done: bool,
+}
+
+plan_done_for :: proc(app: ^App, node: int) {
+	for &p in app.plan do if p.node == node do p.done = true
+	app.dirty = true
 }
 
 has_tag :: proc(ws: ^Workspace, tag: string) -> bool {

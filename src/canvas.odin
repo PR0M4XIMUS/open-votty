@@ -389,7 +389,7 @@ draw_question :: proc(app: ^App, u: Ui, ws: ^Workspace, x, y, w, h: f32) {
 
 sidebar_width :: proc(app: ^App, w: int) -> f32 {
 	if app.ov.hide_history do return 0
-	if len(app.tasks) == 0 && len(app.board) == 0 && len(app.rules) == 0 && (app.ov.sel == nil || len(app.ov.sel.history) == 0) do return 0
+	if len(app.plan) == 0 && len(app.tasks) == 0 && len(app.board) == 0 && len(app.rules) == 0 && (app.ov.sel == nil || len(app.ov.sel.history) == 0) do return 0
 	return min(f32(w) * 0.32, f32(app.f.cell_w * 54)) + 24
 }
 
@@ -421,6 +421,7 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	notes := 0
 	for e in app.board do if !strings.has_prefix(e.key, "task ") do notes += 1
 	need: f32 = 16
+	if len(app.plan) > 0 do need += sec + lh * f32(len(app.plan))
 	if len(app.tasks) > 0 do need += sec + lh * f32(len(app.tasks))
 	if notes > 0 do need += sec + lh * f32(notes)
 	if len(app.rules) > 0 do need += sec + lh * f32(len(app.rules))
@@ -433,6 +434,22 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	y := py + 8
 	room :: proc(y, bottom, lh: f32) -> bool {return y + lh < bottom - 4}
 
+	if len(app.plan) > 0 {
+		left := 0
+		for p in app.plan do if !p.done do left += 1
+		section(app, u, x0, x1, &y, "Plan", fmt.tprintf("%d of %d done", len(app.plan) - left, len(app.plan)), u.green, a)
+		for p in app.plan {
+			if !room(y, bottom, lh) do break
+			who := ""
+			if ws := space_of(app, p.node); ws != nil do who = string(ws.name[:])
+			wx := x1 - f32(gfx.text_width(f, who))
+			nx := gfx.draw_text(r, f, x0, y, "✓" if p.done else "○", gfx.pack(u.green if p.done else u.faint, a))
+			gfx.draw_text(r, f, nx + f32(f.cell_w), y, p.text, gfx.pack(u.dim if p.done else u.fg, a), wx - f32(f.cell_w))
+			gfx.draw_text(r, f, wx, y, who, gfx.pack(accent(u, p.node), a))
+			y += lh
+		}
+		y += 8
+	}
 	if len(app.tasks) > 0 {
 		app.ov.task_anchor = {x0 + 40, y + f32(f.cell_h)}
 		open := 0

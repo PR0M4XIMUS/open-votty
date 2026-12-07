@@ -15,6 +15,7 @@ import "term"
 //   task ID STATE NODE TAG AFTER TEXT RESULT
 //   rule ID EVENT TARGET MAX FIRED COMMAND...
 //   resume ID TAB COMMAND      an agent to bring back in that tab
+//   plan DONE NODE TEXT
 //   current ID
 session_path :: proc(allocator := context.temp_allocator) -> string {
 	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
@@ -123,6 +124,11 @@ session_save :: proc(app: ^App) {
 		}
 		field(&sb, kinds[e.kind])
 		field(&sb, string(e.command[:]))
+		strings.write_byte(&sb, '\n')
+	}
+	for p in app.plan {
+		fmt.sbprintf(&sb, "plan\t%d\t%d", 1 if p.done else 0, p.node)
+		field(&sb, p.text)
 		strings.write_byte(&sb, '\n')
 	}
 	for e in app.board {
@@ -298,6 +304,10 @@ session_load :: proc(app: ^App) -> bool {
 			mx, _ := strconv.parse_int(f[4])
 			fired, _ := strconv.parse_int(f[5])
 			if rid, _ := rule_add(app, id, unfield(f[2]), unfield(f[3]), action, mx); rid > 0 do app.rules[len(app.rules) - 1].fired = fired
+		case "plan":
+			if len(f) < 4 do continue
+			node, _ := strconv.parse_int(f[2])
+			append(&app.plan, Plan_Item{strings.clone(unfield(f[3])), node, f[1] == "1"})
 		case "resume":
 			if len(f) < 4 do continue
 			id, _ := strconv.parse_int(f[1])

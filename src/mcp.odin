@@ -63,6 +63,9 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"board_set", "write a shared board entry", {"board", "set"}, {{"key", "string", "entry name", "", true}, {"text", "string", "content", "", true}}},
 	{"board_get", "read a shared board entry", {"board", "get"}, {{"key", "string", "entry name", "", true}}},
 	{"board_list", "every shared board entry", {"board", "list", "--json"}, {}},
+	{"plan_add", "add an item to the plan checklist on the overview", {"plan", "add"}, {{"text", "string", "the item", "", true}, {"node", "string", "node doing it; merging it ticks the item", "--node", false}}},
+	{"plan_done", "tick a plan item", {"plan", "done"}, {{"n", "integer", "item number", "", true}}},
+	{"plan_list", "the plan checklist", {"plan", "list"}, {}},
 	{"link", "add an edge: pipe, or after with the command to run in the target", {"link"}, {
 			{"from", "string", "source node", "", true},
 			{"to", "string", "target node", "", true},

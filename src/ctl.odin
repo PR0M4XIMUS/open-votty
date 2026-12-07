@@ -529,6 +529,9 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   screenshot FILE.png                    save a picture of the whole window as it is now
   tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
                                          and notify, and list --tag TAG filters
+  plan add TEXT [--node NAME] | plan done N | plan list | plan clear
+                                         the lead's checklist on the overview; merging a node
+                                         ticks its items
   board set KEY TEXT | get KEY | rm KEY | list [--json]
                                          a shared board every node and the overview can see
   review NODE [--base BRANCH]            open a node paging the node's changes since it left BRANCH
@@ -636,6 +639,43 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return done(strings.to_string(sb))
 		}
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
+	case "plan":
+		usage :: "usage: plan add TEXT [--node NAME] | plan done N | plan list | plan clear"
+		if len(args) < 1 do return fail(usage)
+		node_s, _ := option(&args, "--node")
+		switch args[0] {
+		case "add":
+			if len(args) < 2 do return fail(usage)
+			item := Plan_Item{text = strings.clone(strings.join(args[1:], " ", context.temp_allocator))}
+			if node_s != "" {
+				ws := node_arg(app, node_s)
+				if ws == nil do return fail("no such node %q", node_s)
+				item.node = ws.id
+			}
+			append(&app.plan, item)
+			app.dirty = true
+			return done(fmt.tprintf("%d", len(app.plan)))
+		case "done":
+			n, nok := strconv.parse_int(args[1] if len(args) > 1 else "", 10)
+			if !nok || n < 1 || n > len(app.plan) do return fail(usage)
+			app.plan[n - 1].done = true
+			app.dirty = true
+			return done()
+		case "list":
+			sb := strings.builder_make(context.temp_allocator)
+			for p, i in app.plan {
+				who := ""
+				if ws := space_of(app, p.node); ws != nil do who = string(ws.name[:])
+				fmt.sbprintf(&sb, "%d\t%s\t%s\t%s\n", i + 1, "done" if p.done else "open", who, p.text)
+			}
+			return done(strings.to_string(sb))
+		case "clear":
+			for p in app.plan do delete(p.text)
+			clear(&app.plan)
+			app.dirty = true
+			return done()
+		}
+		return fail(usage)
 	case "run":
 		return run_request(app, args[:])
 	case "screenshot":
@@ -900,6 +940,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return fail("%s", err)
 		}
 		emit_event(app, "merged", ws, branch)
+		plan_done_for(app, ws.id)
 		if keep do return done(fmt.tprintf("merged %s", branch))
 		close_space(app, ws)
 		if why := git.remove_worktree(top, branch); why != "" do return done(fmt.tprintf("merged %s; kept its worktree: %s", branch, why))

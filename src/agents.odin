@@ -32,7 +32,9 @@ every node live on the overview, with its state: running, done, failed or waitin
 
 1. **Decide.** A change in one place or a few files: do it yourself. Two or more parts that do
    not touch the same files (API and UI, two modules, code and docs): use workers, at most four.
-2. **Write the plan** where the user sees it: ` + "`votty ctl board set plan \"api: rate limit | ui: settings page\"`" + `.
+2. **Write the plan** where the user sees it, one item per part: ` + "`votty ctl plan add \"rate limit the API\"`" + `.
+   Once a part's worker exists, link the item to it with ` + "`--node NAME`" + ` on add; merging that node ticks it.
+   Tick other items with ` + "`votty ctl plan done N`" + `.
 3. **Start a worker per part**, each on its own worktree and branch, with the task in its first prompt:
    ` + "```" + `
    votty ctl new --bg --name api --worktree feat/api --agent -- claude "You are a votty worker; your lead is node <your node name>. Task: <what, where, how to check it>. Commit on your branch when done."
@@ -88,6 +90,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 | ` + "`link FROM TO after CMD`" + ` / ` + "`pipe`" + ` / ` + "`pipe-fail`" + `, ` + "`unlink FROM [TO]`" + ` | edges between nodes |
 | ` + "`task add TEXT --tag T`" + ` / ` + "`task list`" + ` / ` + "`task done ID`" + ` | a queue that idle agents tagged T take from |
 | ` + "`tag NODE TAG`" + ` | group nodes; ` + "`@TAG`" + ` addresses all of them |
+| ` + "`plan add TEXT [--node NAME]`" + ` / ` + "`plan done N`" + ` / ` + "`plan list`" + ` | the checklist on the overview |
 | ` + "`board set KEY TEXT`" + ` | notes on the overview for the user and every node |
 | ` + "`ask NODE QUESTION --options A,B`" + ` / ` + "`notify NODE TEXT`" + ` | get the user |
 | ` + "`diff NODE [N]`" + ` | what an agent changed in its Nth newest turn |
@@ -107,8 +110,8 @@ CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|impo
 CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help"
 
 // read only votty commands claude may run without asking
-CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff"}
-CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff"}
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff", "plan_add", "plan_done", "plan_list"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8
