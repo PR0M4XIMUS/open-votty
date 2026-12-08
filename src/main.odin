@@ -62,6 +62,7 @@ Selection :: struct {
 
 App :: struct {
 	agent_bin:   string, // the claude and codex wrappers, first on every pane's PATH
+	project:     string, // the repository or directory votty started in; its nodes come back next time
 	ctx:         runtime.Context,
 	win:         glfw.WindowHandle,
 	r:           gfx.Renderer,
@@ -704,6 +705,13 @@ main :: proc() {
 	defer ctl_stop(app)
 	// a one-off command never touches the saved session
 	use_session := app.cfg.restore && len(app.command) == 0
+	if use_session {
+		session_migrate()
+		start := app.cfg.cwd
+		if start == "" do start, _ = os.get_working_directory(context.temp_allocator)
+		app.project = strings.clone(project_root(start))
+	}
+	defer delete(app.project)
 	if !(use_session && session_load(app)) && new_workspace(app) == nil do os.exit(1)
 	defer {
 		if use_session do session_save(app)

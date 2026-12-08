@@ -1,7 +1,10 @@
 package main
 
+import "git"
 import "core:fmt"
+import "core:hash"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -17,11 +20,74 @@ import "term"
 //   resume ID TAB COMMAND      an agent to bring back in that tab
 //   plan DONE NODE TEXT
 //   current ID
-session_path :: proc(allocator := context.temp_allocator) -> string {
-	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" {
-		return strings.concatenate({x, "/votty/session"}, allocator)
+// the first line, root PATH, names the project the file belongs to
+state_dir :: proc() -> string {
+	if x := os.get_env("XDG_STATE_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/votty", x)
+	return fmt.tprintf("%s/.local/state/votty", os.get_env("HOME", context.temp_allocator))
+}
+
+// every project keeps its own nodes, in a file named after its root
+session_path :: proc(root: string) -> string {
+	return fmt.tprintf("%s/projects/%16x", state_dir(), hash.fnv64a(transmute([]u8)root))
+}
+
+// the repository a directory belongs to, or the directory; empty for the home directory and /
+project_root :: proc(dir: string) -> string {
+	if dir == "" do return ""
+	root := dir
+	if top, code := git.run_capture({"git", "-C", dir, "rev-parse", "--show-toplevel"}); code == 0 && top != "" do root = strings.trim_space(top)
+	home := os.get_env("HOME", context.temp_allocator)
+	if root == "/" || strings.trim_right(root, "/") == strings.trim_right(home, "/") do return ""
+	return root
+}
+
+Project :: struct {
+	root:  string,
+	nodes: int,
+	used:  time.Time,
+}
+
+// saved projects, most recently used first
+projects_list :: proc() -> []Project {
+	out := make([dynamic]Project, context.temp_allocator)
+	fis, err := os.read_all_directory_by_path(fmt.tprintf("%s/projects", state_dir()), context.temp_allocator)
+	if err != nil do return nil
+	for fi in fis {
+		data, rerr := os.read_entire_file(fi.fullpath, context.temp_allocator)
+		if rerr != nil do continue
+		text := string(data)
+		p := Project{used = fi.modification_time}
+		for line in strings.split_lines_iterator(&text) {
+			if strings.has_prefix(line, "root\t") do p.root = unfield(line[5:])
+			if strings.has_prefix(line, "node\t") do p.nodes += 1
+		}
+		if p.root != "" && os.is_dir(p.root) do append(&out, p)
 	}
-	return strings.concatenate({os.get_env("HOME", context.temp_allocator), "/.local/state/votty/session"}, allocator)
+	slice.sort_by(out[:], proc(a, b: Project) -> bool {return time.diff(b.used, a.used) > 0})
+	return out[:]
+}
+
+// the single session file of older versions becomes the session of the project its first node was in
+session_migrate :: proc() {
+	old := fmt.tprintf("%s/session", state_dir())
+	data, err := os.read_entire_file(old, context.temp_allocator)
+	if err != nil do return
+	text := string(data)
+	root := ""
+	for line in strings.split_lines_iterator(&text) {
+		f := strings.split(line, "\t", context.temp_allocator)
+		if f[0] == "tab" && len(f) > 3 && f[2] == "L" {
+			root = project_root(unfield(f[3]))
+			break
+		}
+	}
+	if root == "" do return
+	path := session_path(root)
+	if !os.exists(path) {
+		os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+		if os.write_entire_file(path, transmute([]u8)fmt.tprintf("root\t%s\n%s", root, string(data))) != nil do return
+	}
+	os.rename(old, fmt.tprintf("%s.old", old))
 }
 
 @(private = "file")
@@ -78,12 +144,16 @@ write_tree :: proc(sb: ^strings.Builder, n: ^Node) {
 }
 
 session_save :: proc(app: ^App) {
+	if app.project == "" do return
 	// closing every node means the next start is a fresh one
 	if len(app.spaces) == 0 {
-		os.remove(session_path())
+		os.remove(session_path(app.project))
 		return
 	}
 	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "root")
+	field(&sb, app.project)
+	strings.write_byte(&sb, '\n')
 	for ws in app.spaces {
 		strings.write_string(&sb, "node")
 		field(&sb, fmt.tprintf("%d", ws.id))
@@ -157,7 +227,7 @@ session_save :: proc(app: ^App) {
 		strings.write_byte(&sb, '\n')
 	}
 	if ws := cur_space(app); ws != nil do fmt.sbprintf(&sb, "current\t%d\n", ws.id)
-	path := session_path()
+	path := session_path(app.project)
 	dir := path[:strings.last_index_byte(path, '/')]
 	os.make_directory_all(dir)
 	// write then rename so a crash never leaves half a session
@@ -221,7 +291,8 @@ first_leaf :: proc(n: ^Node) -> ^Node {
 
 // rebuilds the saved nodes; false when there was nothing usable
 session_load :: proc(app: ^App) -> bool {
-	data, err := os.read_entire_file(session_path(), context.temp_allocator)
+	if app.project == "" do return false
+	data, err := os.read_entire_file(session_path(app.project), context.temp_allocator)
 	if err != nil do return false
 	current := -1
 	text := string(data)

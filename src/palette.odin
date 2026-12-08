@@ -2,19 +2,23 @@ package main
 
 import "gfx"
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:unicode"
+import "core:time"
 import "core:unicode/utf8"
 import "term"
 import "vendor:glfw"
 
 // ctrl+shift+p: everything votty can do, found by typing; ">" runs a ctl command
 Palette :: struct {
-	open:  bool,
-	query: [dynamic]u8,
-	sel:   int,
-	t0:    f64,
+	open:     bool,
+	projects: bool, // listing past projects instead of actions
+	query:    [dynamic]u8,
+	sel:      int,
+	t0:       f64,
 }
 
 @(private = "file")
@@ -27,6 +31,8 @@ Pal_Kind :: enum u8 {
 	New_Agent,
 	Reload,
 	Waiting,
+	Projects,
+	Project,
 }
 
 @(private = "file")
@@ -44,9 +50,17 @@ palette_free :: proc(app: ^App) {
 	delete(app.pal.query)
 }
 
+// the palette listing past projects, each opening with its nodes
+projects_open :: proc(app: ^App) {
+	palette_toggle(app)
+	app.pal.open = true
+	app.pal.projects = true
+}
+
 palette_toggle :: proc(app: ^App) {
 	p := &app.pal
 	p.open = !p.open
+	p.projects = false
 	clear(&p.query)
 	p.sel = 0
 	p.t0 = fx_now()
@@ -85,6 +99,19 @@ items :: proc(app: ^App) -> []Pal_Item {
 	u := ui(app)
 	q := strings.trim_space(string(app.pal.query[:]))
 	out := make([dynamic]Pal_Item, context.temp_allocator)
+	if app.pal.projects {
+		home := os.get_env("HOME", context.temp_allocator)
+		for pr in projects_list() {
+			path := pr.root
+			if strings.has_prefix(path, home) do path = fmt.tprintf("~%s", path[len(home):])
+			hint := fmt.tprintf("%d node%s · %s ago", pr.nodes, "" if pr.nodes == 1 else "s", short_duration(time.since(pr.used)))
+			if pr.root == app.project do hint = "this window"
+			it := Pal_Item{label = fmt.tprintf("%s  %s", filepath.base(pr.root), path), hint = hint, kind = .Project, args = slice.clone([]string{pr.root}, context.temp_allocator), color = u.green}
+			it.score = fuzzy(q, it.label)
+			if it.score >= 0 do append(&out, it)
+		}
+		return out[:]
+	}
 	if strings.has_prefix(q, ">") {
 		cmd := strings.trim_space(q[1:])
 		args, ok := split_quoted(cmd)
@@ -100,6 +127,7 @@ items :: proc(app: ^App) -> []Pal_Item {
 	append(&out, Pal_Item{label = "New node", kind = .New, color = u.green})
 	append(&out, Pal_Item{label = "New agent node", hint = "commands show in a runs node", kind = .New_Agent, color = u.green})
 	append(&out, Pal_Item{label = "Reload config", kind = .Reload, color = u.dim})
+	append(&out, Pal_Item{label = "Open a recent project", hint = "o on the overview", kind = .Projects, color = u.green})
 	target := app.ov.sel if app.ov.open && app.ov.sel != nil else cur_space(app)
 	if target != nil {
 		id := fmt.tprintf("%d", target.id)
@@ -157,6 +185,10 @@ run_item :: proc(app: ^App, it: Pal_Item) {
 		if ws != nil && app.ov.open do app.ov.sel = ws
 	case .Reload:
 		config_reload(app)
+	case .Projects:
+		projects_open(app)
+	case .Project:
+		open_project(app, it.args[0])
 	case .Ctl:
 		for a in it.args do if a == "--wait" do return
 		switch it.args[0] {
@@ -237,7 +269,8 @@ draw_palette :: proc(app: ^App, w, h: int) {
 	q := string(p.query[:])
 	nx := gfx.draw_text(r, f, px + 22, py + 15, "›", gfx.pack(u.cyan, e))
 	if q == "" {
-		gfx.draw_text(r, f, nx + f32(f.cell_w), py + 15, "go to a node, run an action, add a task, or > ctl command", gfx.pack(u.faint, e), px + pw - 20)
+		hint := "open a recent project with its nodes" if p.projects else "go to a node, run an action, add a task, or > ctl command"
+		gfx.draw_text(r, f, nx + f32(f.cell_w), py + 15, hint, gfx.pack(u.faint, e), px + pw - 20)
 	} else {
 		cx := gfx.draw_text(r, f, nx + f32(f.cell_w), py + 15, q, gfx.pack(u.fg, e), px + pw - 20)
 		if app.blink_on {
@@ -254,6 +287,13 @@ draw_palette :: proc(app: ^App, w, h: int) {
 		gfx.draw_text(r, f, bx + 4, y, it.label, gfx.pack(u.bg if on else u.fg, e), hx - 12)
 		gfx.draw_text(r, f, hx, y, it.hint, gfx.pack(u.bg if on else u.faint, e))
 	}
-	if len(list) == 0 do gfx.draw_text(r, f, px + 22, py + lh + 23, "nothing matches", gfx.pack(u.faint, e))
+	if len(list) == 0 do gfx.draw_text(r, f, px + 22, py + lh + 23, "no saved project yet: start votty inside one" if p.projects && q == "" else "nothing matches", gfx.pack(u.faint, e))
 	gfx.flush_glyphs(r, f)
+}
+
+// a project opens in its own window; a window that is just one fresh node makes way for it
+open_project :: proc(app: ^App, root: string) {
+	if root == app.project do return
+	spawn_detached({"sh", "-c", "cd \"$1\" && exec \"$2\"", "sh", root, self_exe()})
+	if app.project == "" && len(app.spaces) == 1 && app.spaces[0].finished == 0 && len(app.spaces[0].tabs) == 1 do quit_requested = true
 }

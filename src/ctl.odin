@@ -529,6 +529,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   screenshot FILE.png                    save a picture of the whole window as it is now
   tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
                                          and notify, and list --tag TAG filters
+  projects [--show]                      saved projects, newest first; --show opens the picker
   plan add TEXT [--node NAME] | plan done N | plan list | plan clear
                                          the lead's checklist on the overview; merging a node
                                          ticks its items
@@ -639,6 +640,14 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return done(strings.to_string(sb))
 		}
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
+	case "projects":
+		if flag(&args, "--show") {
+			projects_open(app)
+			return done()
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for pr in projects_list() do fmt.sbprintf(&sb, "%s\t%d\t%s\n", pr.root, pr.nodes, iso_time(pr.used))
+		return done(strings.to_string(sb))
 	case "plan":
 		usage :: "usage: plan add TEXT [--node NAME] | plan done N | plan list | plan clear"
 		if len(args) < 1 do return fail(usage)
