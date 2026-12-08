@@ -36,11 +36,18 @@ claude      # or codex, in any node
 Then ask for the whole job. `claude` and `codex` started inside votty already know how to
 use it: Claude Code through a plugin with a skill and hooks, Codex through MCP tools.
 
+- Approve an agent's tool request from the overview with <kbd>1</kbd> or <kbd>2</kbd>, or open the node to answer it there.
+- Agents message each other with `votty ctl msg`, and the lead keeps a plan checklist that merges tick off.
+- Every agent turn is saved; <kbd>d</kbd> on the overview shows what the last one changed.
+- Start votty inside a project and its nodes come back, agents included, right where their conversation was.
+- A desktop notification tells you when a node needs you or every agent is done.
+
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> | Overview of every node |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | Jump to the node that waits for you |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Every command |
+| <kbd>O</kbd> on the overview | Open a recent project |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>X</kbd> | New / close node |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Q</kbd> | New / close tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | Split right / down |
