@@ -180,7 +180,7 @@ run_request :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		if ws == nil do return {ok = false, body = "cannot start the command"}
 		pane = ws.tabs[0].root.pane
 		if caller != nil {
-			ws.pos = caller.pos + {0, 380}
+			ws.pos = caller.pos + {0, 520}
 			add_edge(app, caller.id, ws.id, .Runs)
 		}
 	} else {

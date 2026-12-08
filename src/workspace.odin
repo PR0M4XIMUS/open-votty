@@ -297,6 +297,7 @@ space_status :: proc(ws: ^Workspace) -> (st: Node_Status, progress: term.Progres
 		if sh.state == .Running || (sh.state == .Unknown && time.tick_since(p.out_tick) < 1500 * time.Millisecond && p.out_tick != {}) do running = true
 		if p.vt.progress.state != 0 do progress = p.vt.progress
 	}
+	for t in ws.tabs do if tab_running(t) do running = true
 	switch {
 	case ws.attention:
 		st = .Waiting
@@ -669,6 +670,15 @@ switch_space :: proc(app: ^App, i: int) {
 	if len(app.spaces) == 0 do return
 	app.space = (i + len(app.spaces)) % len(app.spaces)
 	ws := app.spaces[app.space]
+	// a runs node opens on the command that is running now
+	runs := false
+	for e in app.edges do if e.kind == .Runs && e.to == ws.id do runs = true
+	if runs && !tab_running(ws.tabs[ws.cur]) {
+		#reverse for t, ti in ws.tabs do if tab_running(t) {
+			ws.cur = ti
+			break
+		}
+	}
 	if ws.ask.permission && !ws.ask.done {
 		if ws.ask.codex do question_clear(&ws.ask)
 		else do answer_question(app, ws, "terminal")
@@ -927,4 +937,22 @@ take_inbox :: proc(ws: ^Workspace) -> string {
 	for m in ws.inbox do delete(m)
 	clear(&ws.inbox)
 	return text
+}
+
+tab_running :: proc(t: ^Tab) -> bool {
+	for n in tab_panes(t) {
+		p := n.pane
+		// a pane started with a command has no shell to report it, so it runs until it exits
+		if !p.exited && (p.vt.shell.state == .Running || (p.vt.shell.state == .Unknown && len(p.argv) > 0)) do return true
+	}
+	return false
+}
+
+// a runs edge whose target runs a command right now
+runs_busy :: proc(app: ^App, e: Edge) -> bool {
+	if e.kind != .Runs do return false
+	dst := space_of(app, e.to)
+	if dst == nil do return false
+	for t in dst.tabs do if tab_running(t) do return true
+	return false
 }

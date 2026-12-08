@@ -337,6 +337,22 @@ draw_pulses :: proc(app: ^App, u: Ui) {
 			gfx.push_rect(r, q.x - k / 2, q.y - k / 2, k, k, gfx.pack(p.color, 1 - f32(i) * 0.25))
 		}
 	}
+	// work keeps flowing from an agent into the node running its command
+	for e in app.edges {
+		if !runs_busy(app, e) do continue
+		a, b := space_of(app, e.from), space_of(app, e.to)
+		if a == nil || b == nil do continue
+		pts := edge_path(app, a, b)
+		big := k * 1.6
+		for lane in 0 ..< 3 {
+			t := f32(math.mod(app.fx.now / 1.2 + f64(lane) / 3, 1))
+			for i in 0 ..< 3 {
+				q := path_at(pts, t - f32(i) * 0.04)
+				s := big * (1 - f32(i) * 0.2)
+				gfx.push_rect(r, q.x - s / 2, q.y - s / 2, s, s, gfx.pack(accent(u, a.id), 1 - f32(i) * 0.3))
+			}
+		}
+	}
 	gfx.flush_rects(r, .Solid)
 }
 

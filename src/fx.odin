@@ -204,6 +204,7 @@ fx_tick :: proc(app: ^App) -> (moving: bool) {
 		unordered_remove(&fx.ghosts, i)
 	}
 	if len(fx.pulses) > 0 || len(fx.flights) > 0 || len(fx.ghosts) > 0 do moving = true
+	if app.ov.open do for e in app.edges do if runs_busy(app, e) do moving = true
 	if cam_step(app) do moving = true
 	if !animate(app) do moving = false
 	return
