@@ -60,6 +60,7 @@ Workspace :: struct {
 	resume_tab: int,
 	resume_due: bool, // typed into resume_tab once its shell shows a prompt
 	inbox:      [dynamic]string, // messages from other nodes the agent has not seen yet
+	trust_until: time.Tick, // a spawned agent's folder trust question is answered until then
 }
 
 Agent_State :: enum u8 {
@@ -172,10 +173,12 @@ stuck :: proc(app: ^App, ws: ^Workspace, why: string) {
 
 // checks every node's watch limits
 watch_tick :: proc(app: ^App) {
+	triggers_tick(app)
 	for ws in app.spaces {
 		if ws.screen_agent do screen_state(app, ws)
 		if ws.resume_due do resume_agent(app, ws)
 		if len(ws.inbox) > 0 do deliver_inbox(app, ws)
+		if ws.trust_until != {} do trust_tick(app, ws)
 		w := &ws.watch
 		if w.quiet == 0 && w.max == 0 do continue
 		t := ws.tabs[ws.cur]

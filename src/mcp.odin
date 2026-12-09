@@ -52,6 +52,15 @@ MCP_TOOLS := [?]Mcp_Tool {
 		}},
 	{"wait", "block until the node's next command finishes or it is quiet", {"wait"}, {NODE, {"idle", "number", "seconds of quiet that count as done", "--idle", false}, {"timeout", "number", "give up after seconds", "--timeout", false}}},
 	{"notify", "flag a node as needing the user, with a message", {"notify"}, {NODE, {"text", "string", "message", "", true}}},
+	{"spawn", "start an agent on a task, optionally on its own git worktree; a running agent of that name gets the task as a message", {"spawn"}, {
+			{"name", "string", "node name", "", true},
+			{"task", "string", "what to do, where, and how to check it", "", true},
+			{"worktree", "boolean", "its own worktree and branch", "--worktree", false},
+			{"with", "string", "claude or codex", "--with", false},
+			{"model", "string", "model for the agent", "--model", false},
+			{"lead", "string", "node the agent reports to", "--lead", false},
+		}},
+	{"goal", "keep an agent working until a check command passes", {"goal"}, {NODE, {"text", "string", "the goal", "", true}, {"check", "string", "command that passes when the goal is met", "--check", true}, {"max", "integer", "most rounds", "--max", false}}},
 	{"msg", "message another agent node; it reaches the agent between its steps or as its next prompt", {"msg"}, {NODE, {"text", "string", "message", "", true}}},
 	{"ask", "ask the user a question and block until answered", {"ask"}, {
 			NODE,

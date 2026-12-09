@@ -257,6 +257,7 @@ send_all :: proc(conn: posix.FD, s: string) -> bool {
 emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	rules_notice(app, kind, ws, extra)
 	desktop_notice(app, kind, ws, extra)
+	agentic_notice(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -510,6 +511,18 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
                                          --wait returns when that command finishes
   paste NODE TEXT                        bracketed paste into a node
+  spawn NAME TASK [--worktree] [--branch B] [--with claude|codex] [--model M] [--lead NODE]
+                                         start an agent on a task (on its own worktree with --worktree);
+                                         an agent of that name already running gets it as a message
+  goal NODE TEXT --check COMMAND [--max ROUNDS]
+                                         keep the agent going: after each turn COMMAND runs in a check
+                                         node and its failures go back to the agent, up to ROUNDS times
+  watcher [--with claude|codex] [--model M]
+                                         a cheap agent told about stuck nodes, failures, finished turns
+                                         and workers editing the same files
+  trigger add change PATH|every DURATION|ci [BRANCH] -- COMMAND...  | trigger list | trigger rm ID
+                                         run a ctl command when files change, on a schedule or when CI
+                                         fails; {text} becomes what happened
   msg NODE TEXT                          message another agent: an idle one gets it as its prompt,
                                          a busy Claude between two steps, a busy Codex when its turn ends
   read NODE [--last | --lines N | --since CURSOR] [--json]
@@ -695,6 +708,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return task_command(app, &args, as_json)
 	case "on", "off", "rules":
 		return rule_command(app, raw[0], &args, as_json)
+	case "spawn", "goal", "watcher", "trigger":
+		return agentic_command(app, raw[0], &args)
 	case "config":
 		return config_command(app, args[:], as_json)
 	case "up":
@@ -1392,6 +1407,8 @@ desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 	switch kind {
 	case "attention", "stuck", "ask", "notify", "permission":
 		spawn_detached({"notify-send", "-a", "votty", "-u", "critical", fmt.tprintf("%s needs you", name), extra})
+	case "goal":
+		spawn_detached({"notify-send", "-a", "votty", fmt.tprintf("%s goal", name), extra})
 	case "finished":
 		if ws.agent_at == .None do return
 		for o in app.spaces do if o.agent_at == .Working do return

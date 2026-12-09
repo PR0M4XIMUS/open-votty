@@ -82,6 +82,9 @@ App :: struct {
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
 	plan:        [dynamic]Plan_Item,
+	goals:       [dynamic]Goal,
+	triggers:    [dynamic]Trigger,
+	trigger_seq: int,
 	tasks:       [dynamic]Task,
 	task_seq:    int,
 	rules:       [dynamic]Rule,
@@ -726,6 +729,8 @@ main :: proc() {
 		board_free(app)
 		tasks_free(app)
 		rules_free(app)
+		goals_free(app)
+		triggers_free(app)
 	}
 	app.blink_on = true
 	app.focused = true

@@ -19,6 +19,8 @@ import "term"
 //   rule ID EVENT TARGET MAX FIRED COMMAND...
 //   resume ID TAB COMMAND      an agent to bring back in that tab
 //   plan DONE NODE TEXT
+//   goal AGENT CHECK MAX ROUNDS DONE TEXT COMMAND
+//   trigger ID KIND ARG COMMAND...
 //   current ID
 // the first line, root PATH, names the project the file belongs to
 state_dir :: proc() -> string {
@@ -218,6 +220,19 @@ session_save :: proc(app: ^App) {
 		field(&sb, t.result)
 		strings.write_byte(&sb, '\n')
 	}
+	for g in app.goals {
+		fmt.sbprintf(&sb, "goal\t%d\t%d\t%d\t%d\t%d", g.agent, g.check, g.max, g.rounds, 1 if g.done else 0)
+		field(&sb, g.text)
+		field(&sb, g.cmd)
+		strings.write_byte(&sb, '\n')
+	}
+	for t in app.triggers {
+		fmt.sbprintf(&sb, "trigger\t%d", t.id)
+		field(&sb, t.kind)
+		field(&sb, t.arg)
+		for a in t.action do field(&sb, a)
+		strings.write_byte(&sb, '\n')
+	}
 	for r in app.rules {
 		fmt.sbprintf(&sb, "rule\t%d", r.id)
 		field(&sb, r.event)
@@ -375,6 +390,23 @@ session_load :: proc(app: ^App) -> bool {
 			mx, _ := strconv.parse_int(f[4])
 			fired, _ := strconv.parse_int(f[5])
 			if rid, _ := rule_add(app, id, unfield(f[2]), unfield(f[3]), action, mx); rid > 0 do app.rules[len(app.rules) - 1].fired = fired
+		case "goal":
+			if len(f) < 8 do continue
+			g: Goal
+			g.agent, _ = strconv.parse_int(f[1])
+			g.check, _ = strconv.parse_int(f[2])
+			g.max, _ = strconv.parse_int(f[3])
+			g.rounds, _ = strconv.parse_int(f[4])
+			g.done = f[5] == "1"
+			g.text, g.cmd = strings.clone(unfield(f[6])), strings.clone(unfield(f[7]))
+			append(&app.goals, g)
+		case "trigger":
+			if len(f) < 5 do continue
+			id, ok := strconv.parse_int(f[1])
+			if !ok do continue
+			action := make([]string, len(f) - 4, context.temp_allocator)
+			for a, i in f[4:] do action[i] = unfield(a)
+			trigger_add(app, id, unfield(f[2]), unfield(f[3]), action)
 		case "plan":
 			if len(f) < 4 do continue
 			node, _ := strconv.parse_int(f[2])
