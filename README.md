@@ -37,6 +37,10 @@ Then ask for the whole job. `claude`, `codex` and `opencode` started inside vott
 how to use it: Claude Code and OpenCode through a plugin with a skill and hooks, Codex through
 MCP tools.
 
+OpenCode needs v2.4 or newer. Its nodes run with `--standalone` (one private server per node)
+and load the votty plugin through `OPENCODE_CONFIG_CONTENT`; opencode subcommands pass through
+untouched.
+
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> | Overview of every node |
