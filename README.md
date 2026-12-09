@@ -30,11 +30,12 @@ Linux x86-64 only. To build from source, install [Odin](https://odin-lang.org) a
 
 ```sh
 votty
-claude      # or codex, in any node
+claude      # or codex or opencode, in any node
 ```
 
-Then ask for the whole job. `claude` and `codex` started inside votty already know how to
-use it: Claude Code through a plugin with a skill and hooks, Codex through MCP tools.
+Then ask for the whole job. `claude`, `codex` and `opencode` started inside votty already know
+how to use it: Claude Code and OpenCode through a plugin with a skill and hooks, Codex through
+MCP tools.
 
 | Key | Action |
 | --- | --- |

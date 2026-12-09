@@ -1327,6 +1327,9 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 	case "SessionStart":
 		ws.agent_at = .Idle
 		if text != "" do set_resume(ws, fmt.tprintf("claude --resume %s", text))
+	case "Resume":
+		if ws.agent_at == .None do ws.agent_at = .Idle
+		if text != "" do set_resume(ws, text)
 	case "Screen":
 		ws.agent_at = .Idle
 		ws.screen_agent = true
