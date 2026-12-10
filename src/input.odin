@@ -82,6 +82,15 @@ on_key :: proc "c" (w: glfw.WindowHandle, key, scancode, action, mods: i32) {
 	app.mods = m
 	if key == glfw.KEY_LEFT_CONTROL || key == glfw.KEY_RIGHT_CONTROL do update_hover(app)
 	if action == glfw.RELEASE do return
+	if len(app.recap) > 0 {
+		recap_close(app)
+		app.skip_char = true
+		return
+	}
+	if user_present(app) {
+		app.skip_char = true
+		return
+	}
 	app.skip_char = false
 	if config.lookup_binding(&app.cfg, key, m) == .Palette {
 		palette_toggle(app)
@@ -327,6 +336,13 @@ reports_mouse :: proc(app: ^App, p: ^Pane) -> bool {
 on_mouse_button :: proc "c" (w: glfw.WindowHandle, button, action, mods: i32) {
 	app := app_of(w)
 	context = app.ctx
+	if action == glfw.PRESS {
+		if len(app.recap) > 0 {
+			recap_close(app)
+			return
+		}
+		if user_present(app) do return
+	}
 	app.mods = to_mods(mods)
 	if app.ov.open {
 		overview_button(app, button, action)
@@ -504,6 +520,8 @@ on_focus :: proc "c" (w: glfw.WindowHandle, has_focus: i32) {
 	context = app.ctx
 	app.focused = has_focus != 0
 	app.dirty = true
+	if app.focused do user_present(app)
+	else do user_left(app)
 	p := focused(app)
 	if p != nil && .Focus_Events in p.vt.modes {
 		term.pty_write(p.pty, transmute([]u8)string("\x1b[I" if app.focused else "\x1b[O"))

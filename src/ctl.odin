@@ -258,6 +258,7 @@ emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	rules_notice(app, kind, ws, extra)
 	desktop_notice(app, kind, ws, extra)
 	agentic_notice(app, kind, ws, extra)
+	recap_note(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -511,6 +512,9 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
                                          --wait returns when that command finishes
   paste NODE TEXT                        bracketed paste into a node
+  recap [--since 30m] [--show]           what happened while you were away (the card votty shows when you return)
+  record start [--every 2s] | record stop FILE.gif|FILE.mp4 [--fps 10] | record status
+                                         film the overview and turn it into a sped up GIF or video
   spawn NAME TASK [--worktree] [--branch B] [--with claude|codex] [--model M] [--lead NODE]
                                          start an agent on a task (on its own worktree with --worktree);
                                          an agent of that name already running gets it as a message
@@ -710,6 +714,23 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return rule_command(app, raw[0], &args, as_json)
 	case "spawn", "goal", "watcher", "trigger":
 		return agentic_command(app, raw[0], &args)
+	case "record":
+		return recording_command(app, &args)
+	case "recap":
+		show := flag(&args, "--show")
+		since := app.away_from if app.away_from != {} else app.present_at
+		if s, has := option(&args, "--since"); has {
+			d, ok := parse_duration(s)
+			if !ok do return fail("bad --since")
+			since = time.tick_add(time.tick_now(), -d)
+		}
+		if show {
+			if !recap_open(app, since) do return done("nothing happened")
+			return done()
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for r in recap_rows(app, since) do fmt.sbprintf(&sb, "%s\n", r.text)
+		return done(strings.to_string(sb) if strings.builder_len(sb) > 0 else "nothing happened\n")
 	case "config":
 		return config_command(app, args[:], as_json)
 	case "up":
@@ -1220,6 +1241,12 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
 		fixed := make([]string, 3, context.temp_allocator)
 		fixed[0], fixed[1], fixed[2] = args[0], args[1], fmt.tprintf("%s/%s", cwd, args[2])
+		args = fixed
+	}
+	if len(args) > 2 && args[0] == "record" && args[1] == "stop" && !strings.has_prefix(args[2], "/") {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		fixed := slice.clone(args, context.temp_allocator)
+		fixed[2] = fmt.tprintf("%s/%s", cwd, args[2])
 		args = fixed
 	}
 	if len(args) > 1 && args[0] == "msg" {

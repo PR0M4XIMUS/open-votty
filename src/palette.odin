@@ -33,6 +33,7 @@ Pal_Kind :: enum u8 {
 	Waiting,
 	Projects,
 	Project,
+	Record,
 }
 
 @(private = "file")
@@ -128,6 +129,7 @@ items :: proc(app: ^App) -> []Pal_Item {
 	append(&out, Pal_Item{label = "New agent node", hint = "commands show in a runs node", kind = .New_Agent, color = u.green})
 	append(&out, Pal_Item{label = "Reload config", kind = .Reload, color = u.dim})
 	append(&out, Pal_Item{label = "Open a recent project", hint = "o on the overview", kind = .Projects, color = u.green})
+	append(&out, Pal_Item{label = "Stop recording" if app.rec.dir != "" else "Record the overview", hint = "saved as a GIF in your home folder", kind = .Record, color = u.red})
 	target := app.ov.sel if app.ov.open && app.ov.sel != nil else cur_space(app)
 	if target != nil {
 		id := fmt.tprintf("%d", target.id)
@@ -189,6 +191,15 @@ run_item :: proc(app: ^App, it: Pal_Item) {
 		projects_open(app)
 	case .Project:
 		open_project(app, it.args[0])
+	case .Record:
+		args := []string{"record", "start"}
+		if app.rec.dir != "" {
+			y, mo, d := time.date(time.now())
+			h, mi, s := time.clock(time.now())
+			args = {"record", "stop", fmt.tprintf("%s/votty-%04d%02d%02d-%02d%02d%02d.gif", os.get_env("HOME", context.temp_allocator), y, int(mo), d, h, mi, s)}
+		}
+		res := ctl_handle(app, args)
+		set_toast(app, res.body if !res.ok || args[1] == "stop" else "recording the overview")
 	case .Ctl:
 		for a in it.args do if a == "--wait" do return
 		switch it.args[0] {

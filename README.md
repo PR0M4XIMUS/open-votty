@@ -41,6 +41,8 @@ use it: Claude Code through a plugin with a skill and hooks, Codex through MCP t
 - Every agent turn is saved; <kbd>d</kbd> on the overview shows what the last one changed.
 - Start votty inside a project and its nodes come back, agents included, right where their conversation was.
 - A desktop notification tells you when a node needs you or every agent is done.
+- Come back after a while and a card sums up what happened: turns, tokens, new nodes, failures and what still waits for you.
+- `votty ctl record start` films the overview; `record stop demo.gif` turns it into a sped up GIF or MP4.
 - Agents start agents with `votty ctl spawn`, keep going until a check passes with `votty ctl goal`, and react on their own: a cheap `watcher` agent handles stuck nodes and failures, and `votty ctl trigger` starts work when files change, on a schedule or when CI fails.
 
 | Key | Action |
