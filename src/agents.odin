@@ -35,21 +35,15 @@ every node live on the overview, with its state: running, done, failed or waitin
 2. **Write the plan** where the user sees it, one item per part: ` + "`votty ctl plan add \"rate limit the API\"`" + `.
    Once a part's worker exists, link the item to it with ` + "`--node NAME`" + ` on add; merging that node ticks it.
    Tick other items with ` + "`votty ctl plan done N`" + `.
-3. **Start a worker per part**, each on its own worktree and branch, with the task in its first prompt:
-   ` + "```" + `
-   votty ctl new --bg --name api --worktree feat/api --agent -- claude "You are a votty worker; your lead is node <your node name>. Task: <what, where, how to check it>. Commit on your branch when done."
-   ` + "```" + `
-   Use ` + "`codex` or `opencode`" + ` instead of ` + "`claude`" + ` when the user asks for it. Name nodes after their part.
-   A new worktree can make the agent ask whether to trust the folder. After starting workers run
-   ` + "`votty ctl wait NAME --idle 3`" + ` and ` + "`votty ctl read NAME --lines 15`" + `. If one asks, ask the user
-   once with ` + "`votty ctl ask self \"The workers ask to trust their worktrees. Accept for them?\" --options yes,no`" + `,
-   and on yes select the trust option in each with ` + "`votty ctl send`" + ` (arrow keys, then ` + "`--enter`" + `).
-4. **Wire the checks.** One node runs the tests; workers feed it and get failures back:
-   ` + "```" + `
-   votty ctl new --bg --name tests --cwd <worktree>
-   votty ctl link api tests after "make test"
-   votty ctl link tests api pipe-fail
-   ` + "```" + `
+3. **Start a worker per part**, each on its own worktree and branch:
+   ` + "`votty ctl spawn api \"<what, where, how to check it>\" --worktree --lead <your node name>`" + `.
+   It writes the worker's first prompt, answers the folder trust question and places it under you.
+   Add ` + "`--with codex`" + ` when the user asks for Codex, ` + "`--with opencode`" + ` for OpenCode. Name nodes after their part.
+   Also spawn helpers when they save time: a reviewer for a finished worker (` + "`--with codex`" + ` if
+   it was written by Claude), a test writer next to an implementer, or a node that reproduces a bug first.
+4. **Set the goal.** ` + "`votty ctl goal api \"<done when>\" --check \"make test\"`" + ` runs the check after each
+   of the worker's turns and sends failures back to it until it passes (8 rounds at most).
+   For the whole job, set a goal on yourself the same way and keep going until it passes.
 5. **Follow them.** ` + "`votty ctl wait NAME --timeout 540`" + ` returns when the worker's turn or command ends;
    call it again until it is done. ` + "`votty ctl list`" + ` shows every node's state and note.
    A node in "waiting" needs the user: tell them which one (they jump there with Ctrl+Shift+A).
@@ -83,6 +77,10 @@ every node live on the overview, with its state: running, done, failed or waitin
 | ` + "`list`" + ` / ` + "`status NODE [--json]`" + ` | nodes, state, note, branch, changes |
 | ` + "`new [--name N] [--cwd D] [--bg] [--worktree BRANCH] [--agent] [-- CMD...]`" + ` | open a node, prints its id |
 | ` + "`send NODE TEXT [--enter] [--wait]`" + ` / ` + "`paste NODE TEXT`" + ` | type into a node |
+| ` + "`spawn NAME TASK [--worktree] [--with codex] [--lead NODE]`" + ` | start an agent on a task |
+| ` + "`goal NODE TEXT --check CMD [--max N]`" + ` | keep an agent going until CMD passes |
+| ` + "`watcher`" + ` | a cheap agent that reacts to stuck nodes, failures and overlapping edits |
+| ` + "`trigger add change PATH\\|every 1h\\|ci -- CMD`" + ` | run a ctl command on file changes, a schedule or failed CI |
 | ` + "`msg NODE TEXT`" + ` | message an agent node, delivered between its steps |
 | ` + "`read NODE --last`" + ` / ` + "`read NODE --lines N`" + ` | its last command's output, or its screen |
 | ` + "`wait NODE [--idle S] [--timeout S]`" + ` | until its next command or agent turn ends |
@@ -284,8 +282,8 @@ CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-serv
 OPENCODE_TOOLS :: "auth|run|serve|service|api|debug|plugin|mcp|models|session|stats|upgrade|update|uninstall|acp|machine|pair|reload|mini"
 
 // read only votty commands claude may run without asking
-CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan"}
-CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff", "plan_add", "plan_done", "plan_list"}
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan", "spawn", "goal"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff", "plan_add", "plan_done", "plan_list", "spawn", "goal"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8

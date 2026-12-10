@@ -62,6 +62,7 @@ Selection :: struct {
 
 App :: struct {
 	agent_bin:   string, // the claude and codex wrappers, first on every pane's PATH
+	project:     string, // the repository or directory votty started in; its nodes come back next time
 	ctx:         runtime.Context,
 	win:         glfw.WindowHandle,
 	r:           gfx.Renderer,
@@ -81,6 +82,14 @@ App :: struct {
 	watch_at:    time.Tick,
 	board:       [dynamic]Board_Entry,
 	plan:        [dynamic]Plan_Item,
+	goals:       [dynamic]Goal,
+	triggers:    [dynamic]Trigger,
+	recap_log:   [dynamic]Recap_Event,
+	recap:       [dynamic]Recap_Row, // the card shown when the user comes back
+	present_at:  time.Tick,
+	away_from:   time.Tick, // when the window lost focus
+	rec:         Recorder,
+	trigger_seq: int,
 	tasks:       [dynamic]Task,
 	task_seq:    int,
 	rules:       [dynamic]Rule,
@@ -522,6 +531,8 @@ render :: proc(app: ^App) {
 	if app.ov.open {
 		draw_overview(app, int(w), int(h))
 		draw_toast(app, int(w))
+		draw_rec_badge(app, int(w), int(h))
+		draw_recap(app, int(w), int(h))
 		draw_palette(app, int(w), int(h))
 		if app.shot != "" do take_shot(app, int(w), int(h))
 		gfx.end_frame(&app.r)
@@ -539,6 +550,8 @@ render :: proc(app: ^App) {
 	draw_tab_bar(app)
 	draw_toast(app, int(w))
 	if ws := cur_space(app); ws != nil && ws.ask.serial != 0 do draw_ask_banner(app, ws, int(w))
+	draw_rec_badge(app, int(w), int(h))
+	draw_recap(app, int(w), int(h))
 	draw_palette(app, int(w), int(h))
 	if app.shot != "" do take_shot(app, int(w), int(h))
 	gfx.end_frame(&app.r)
@@ -704,6 +717,13 @@ main :: proc() {
 	defer ctl_stop(app)
 	// a one-off command never touches the saved session
 	use_session := app.cfg.restore && len(app.command) == 0
+	if use_session {
+		session_migrate()
+		start := app.cfg.cwd
+		if start == "" do start, _ = os.get_working_directory(context.temp_allocator)
+		app.project = strings.clone(project_root(start))
+	}
+	defer delete(app.project)
 	if !(use_session && session_load(app)) && new_workspace(app) == nil do os.exit(1)
 	defer {
 		if use_session do session_save(app)
@@ -718,9 +738,13 @@ main :: proc() {
 		board_free(app)
 		tasks_free(app)
 		rules_free(app)
+		goals_free(app)
+		triggers_free(app)
+		recap_free(app)
 	}
 	app.blink_on = true
 	app.focused = true
+	app.present_at = time.tick_now()
 	app.last_input = time.tick_now()
 	blink_at := time.tick_now()
 

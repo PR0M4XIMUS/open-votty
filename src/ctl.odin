@@ -257,6 +257,8 @@ send_all :: proc(conn: posix.FD, s: string) -> bool {
 emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	rules_notice(app, kind, ws, extra)
 	desktop_notice(app, kind, ws, extra)
+	agentic_notice(app, kind, ws, extra)
+	recap_note(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -510,6 +512,21 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
                                          --wait returns when that command finishes
   paste NODE TEXT                        bracketed paste into a node
+  recap [--since 30m] [--show]           what happened while you were away (the card votty shows when you return)
+  record start [--every 2s] | record stop FILE.gif|FILE.mp4 [--fps 10] | record status
+                                         film the overview and turn it into a sped up GIF or video
+  spawn NAME TASK [--worktree] [--branch B] [--with claude|codex|opencode] [--model M] [--lead NODE]
+                                         start an agent on a task (on its own worktree with --worktree);
+                                         an agent of that name already running gets it as a message
+  goal NODE TEXT --check COMMAND [--max ROUNDS]
+                                         keep the agent going: after each turn COMMAND runs in a check
+                                         node and its failures go back to the agent, up to ROUNDS times
+  watcher [--with claude|codex|opencode] [--model M]
+                                         a cheap agent told about stuck nodes, failures, finished turns
+                                         and workers editing the same files
+  trigger add change PATH|every DURATION|ci [BRANCH] -- COMMAND...  | trigger list | trigger rm ID
+                                         run a ctl command when files change, on a schedule or when CI
+                                         fails; {text} becomes what happened
   msg NODE TEXT                          message another agent: an idle one gets it as its prompt,
                                          a busy Claude between two steps, a busy Codex when its turn ends
   read NODE [--last | --lines N | --since CURSOR] [--json]
@@ -529,6 +546,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   screenshot FILE.png                    save a picture of the whole window as it is now
   tag NODE TAG... | untag NODE TAG...    group nodes; @TAG addresses all of them in send, paste
                                          and notify, and list --tag TAG filters
+  projects [--show]                      saved projects, newest first; --show opens the picker
   plan add TEXT [--node NAME] | plan done N | plan list | plan clear
                                          the lead's checklist on the overview; merging a node
                                          ticks its items
@@ -639,6 +657,14 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 			return done(strings.to_string(sb))
 		}
 		return fail("usage: board set|get|rm KEY [TEXT] | board list")
+	case "projects":
+		if flag(&args, "--show") {
+			projects_open(app)
+			return done()
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for pr in projects_list() do fmt.sbprintf(&sb, "%s\t%d\t%s\n", pr.root, pr.nodes, iso_time(pr.used))
+		return done(strings.to_string(sb))
 	case "plan":
 		usage :: "usage: plan add TEXT [--node NAME] | plan done N | plan list | plan clear"
 		if len(args) < 1 do return fail(usage)
@@ -686,6 +712,25 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return task_command(app, &args, as_json)
 	case "on", "off", "rules":
 		return rule_command(app, raw[0], &args, as_json)
+	case "spawn", "goal", "watcher", "trigger":
+		return agentic_command(app, raw[0], &args)
+	case "record":
+		return recording_command(app, &args)
+	case "recap":
+		show := flag(&args, "--show")
+		since := app.away_from if app.away_from != {} else app.present_at
+		if s, has := option(&args, "--since"); has {
+			d, ok := parse_duration(s)
+			if !ok do return fail("bad --since")
+			since = time.tick_add(time.tick_now(), -d)
+		}
+		if show {
+			if !recap_open(app, since) do return done("nothing happened")
+			return done()
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for r in recap_rows(app, since) do fmt.sbprintf(&sb, "%s\n", r.text)
+		return done(strings.to_string(sb) if strings.builder_len(sb) > 0 else "nothing happened\n")
 	case "config":
 		return config_command(app, args[:], as_json)
 	case "up":
@@ -1198,6 +1243,12 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 		fixed[0], fixed[1], fixed[2] = args[0], args[1], fmt.tprintf("%s/%s", cwd, args[2])
 		args = fixed
 	}
+	if len(args) > 2 && args[0] == "record" && args[1] == "stop" && !strings.has_prefix(args[2], "/") {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		fixed := slice.clone(args, context.temp_allocator)
+		fixed[2] = fmt.tprintf("%s/%s", cwd, args[2])
+		args = fixed
+	}
 	if len(args) > 1 && args[0] == "msg" {
 		if node := os.get_env("VOTTY_NODE", context.temp_allocator); node != "" {
 			fixed := make([dynamic]string, context.temp_allocator)
@@ -1386,6 +1437,8 @@ desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 	switch kind {
 	case "attention", "stuck", "ask", "notify", "permission":
 		spawn_detached({"notify-send", "-a", "votty", "-u", "critical", fmt.tprintf("%s needs you", name), extra})
+	case "goal":
+		spawn_detached({"notify-send", "-a", "votty", fmt.tprintf("%s goal", name), extra})
 	case "finished":
 		if ws.agent_at == .None do return
 		for o in app.spaces do if o.agent_at == .Working do return

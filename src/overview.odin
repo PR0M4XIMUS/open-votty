@@ -346,6 +346,8 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		} else {
 			set_note(sel, err)
 		}
+	case glfw.KEY_O:
+		projects_open(app)
 	case glfw.KEY_D:
 		if sel == nil do return
 		if dv, err := open_turn_diff(app, sel, 1); dv != nil {

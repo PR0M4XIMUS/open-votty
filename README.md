@@ -41,11 +41,21 @@ OpenCode needs v2.4 or newer. Its nodes run with `--standalone` (one private ser
 and load the votty plugin through `OPENCODE_CONFIG_CONTENT`; opencode subcommands pass through
 untouched.
 
+- Approve an agent's tool request from the overview with <kbd>1</kbd> or <kbd>2</kbd>, or open the node to answer it there.
+- Agents message each other with `votty ctl msg`, and the lead keeps a plan checklist that merges tick off.
+- Every agent turn is saved; <kbd>d</kbd> on the overview shows what the last one changed.
+- Start votty inside a project and its nodes come back, agents included, right where their conversation was.
+- A desktop notification tells you when a node needs you or every agent is done.
+- Come back after a while and a card sums up what happened: turns, tokens, new nodes, failures and what still waits for you.
+- `votty ctl record start` films the overview; `record stop demo.gif` turns it into a sped up GIF or MP4.
+- Agents start agents with `votty ctl spawn`, keep going until a check passes with `votty ctl goal`, and react on their own: a cheap `watcher` agent handles stuck nodes and failures, and `votty ctl trigger` starts work when files change, on a schedule or when CI fails.
+
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> | Overview of every node |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | Jump to the node that waits for you |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Every command |
+| <kbd>O</kbd> on the overview | Open a recent project |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>X</kbd> | New / close node |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Q</kbd> | New / close tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | Split right / down |
