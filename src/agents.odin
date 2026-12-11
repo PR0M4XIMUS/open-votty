@@ -154,7 +154,7 @@ export default Plugin.define({
 			if (!(await isTop(e.sessionID))) return
 			if (!seen.has(e.sessionID)) {
 				seen.add(e.sessionID)
-				await ctl(["agent", NODE, "Resume", "opencode --session '" + e.sessionID + "'"])
+				await ctl(["agent", NODE, "Resume", e.sessionID])
 			}
 			await ctl(["agent", NODE, "UserPromptSubmit", ""])
 		})

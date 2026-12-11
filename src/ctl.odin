@@ -1377,10 +1377,10 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 	switch event {
 	case "SessionStart":
 		ws.agent_at = .Idle
-		if text != "" do set_resume(ws, fmt.tprintf("claude --resume %s", text))
+		if session_id_ok(text) do set_resume(ws, fmt.tprintf("claude --resume %s", text))
 	case "Resume":
 		if ws.agent_at == .None do ws.agent_at = .Idle
-		if text != "" do set_resume(ws, text)
+		if session_id_ok(text) do set_resume(ws, fmt.tprintf("opencode --session %s", text))
 	case "Screen":
 		ws.agent_at = .Idle
 		ws.screen_agent = true
@@ -1444,4 +1444,17 @@ desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 		for o in app.spaces do if o.agent_at == .Working do return
 		spawn_detached({"notify-send", "-a", "votty", "every agent is done", fmt.tprintf("%s finished last", name)})
 	}
+}
+
+// the resume command is typed into a shell at the next start, so only plain ids get into it
+session_id_ok :: proc(id: string) -> bool {
+	if id == "" || len(id) > 128 do return false
+	for c in transmute([]u8)id {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '_':
+		case:
+			return false
+		}
+	}
+	return true
 }

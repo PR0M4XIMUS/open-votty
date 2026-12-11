@@ -22,14 +22,9 @@ spawn_agent :: proc(app: ^App, name, task, cwd: string, worktree: bool, branch, 
 	if worktree do strings.write_string(&sb, "Commit on your branch when it is done. ")
 	if lead != "" do fmt.sbprintf(&sb, "When you finish or get stuck, tell your lead with `votty ctl msg %s \"<one line>\"`.", lead)
 	argv := make([dynamic]string, context.temp_allocator)
-	if with == "opencode" {
-		append(&argv, "opencode", "--prompt")
-	} else {
-		agent: string = "claude"
-		if with == "codex" do agent = with
-		append(&argv, agent)
-	}
+	append(&argv, with if with == "codex" || with == "opencode" else "claude")
 	if model != "" do append(&argv, "--model", model)
+	if with == "opencode" do append(&argv, "--prompt")
 	append(&argv, strings.to_string(sb))
 	b := branch
 	if worktree && b == "" do b = fmt.tprintf("agent/%s", name)
