@@ -150,7 +150,7 @@ draw_card :: proc(app: ^App, u: Ui, ws: ^Workspace, w, h: int) {
 			if prog != "" && prog != filepath.base(app.shell) do append(&parts, prog)
 		}
 		if dl := git.diff_label(ws.diff); ws.diff_ok && dl != "" do append(&parts, dl)
-		if ws.tokens > 0 do append(&parts, fmt.tprintf("%dk tokens", ws.tokens / 1000))
+		if ws.tokens > 0 do append(&parts, fmt.tprintf("%s tokens", short_count(ws.tokens)))
 		append(&parts, fmt.tprintf("%d tab%s", len(ws.tabs), "" if len(ws.tabs) == 1 else "s"))
 		append(&parts, fmt.tprintf("#%d", ws.id))
 		text, color = strings.join(parts[:], " · ", context.temp_allocator), u.fg
@@ -297,7 +297,7 @@ draw_edges :: proc(app: ^App, u: Ui, labels: ^[dynamic]Edge_Label, a: f32) {
 		}
 		pts := edge_path(app, src, dst)
 		draw_route(r, pts, th, gfx.pack(color, a), dashed)
-		if len(text) > 32 do text = fmt.tprintf("%s…", text[:31])
+		text = truncate_runes(text, 32, ellipsis = true)
 		mid := path_at(pts, 0.5)
 		append(labels, Edge_Label{mid.x, mid.y, text, color})
 	}
@@ -368,7 +368,7 @@ draw_flights :: proc(app: ^App, u: Ui, w: int) {
 		from := app.ov.task_anchor if app.ov.task_anchor != {} else [2]f32{f32(w) - 60, 40}
 		t := ease_in_out(f32((app.fx.now - fl.t0) / FLIGHT_TIME))
 		q := from + ([2]f32{x + cw / 2, y + ch / 2} - from) * t
-		text := fmt.tprintf(" %s ", fl.text if len(fl.text) < 28 else fmt.tprintf("%s…", fl.text[:27]))
+		text := fmt.tprintf(" %s ", truncate_runes(fl.text, 28, ellipsis = true))
 		tw := f32(gfx.text_width(f, text))
 		gfx.push_rect(r, q.x - tw / 2, q.y - f32(f.cell_h) / 2, tw, f32(f.cell_h), gfx.pack(u.yellow, 1))
 		gfx.flush_rects(r, .Solid)

@@ -191,7 +191,7 @@ run_request :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	if caller != nil do pulse(app, caller.id, ws.id, ui(app).faint)
 	if title == "" do title = strings.join(argv, " ", context.temp_allocator)
 	clear(&pane.vt.title)
-	append(&pane.vt.title, title[:min(len(title), 200)])
+	append(&pane.vt.title, truncate_runes(title, 200))
 	// history shows what the caller asked for, not the shell wrapping it
 	for a in pane.argv do delete(a)
 	delete(pane.argv)
@@ -270,12 +270,12 @@ run_client :: proc(args: []string) -> int {
 	i := 0
 	for i < len(args) {
 		switch args[i] {
-		case "--node":
-			if i + 1 < len(args) do node = args[i + 1]
-			i += 2
-			continue
-		case "--title":
-			if i + 1 < len(args) do title = args[i + 1]
+		case "--node", "--title":
+			if i + 1 >= len(args) {
+				i = len(args)
+				break
+			}
+			if args[i] == "--node" {node = args[i + 1]} else {title = args[i + 1]}
 			i += 2
 			continue
 		case "--":

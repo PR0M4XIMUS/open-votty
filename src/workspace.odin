@@ -729,7 +729,7 @@ draw_tab_bar :: proc(app: ^App) {
 	for t, i in ws.tabs {
 		title := "shell"
 		if t.focus != nil && len(t.focus.pane.vt.title) > 0 do title = string(t.focus.pane.vt.title[:])
-		if len(title) > 24 do title = title[:24]
+		title = truncate_runes(title, 24)
 		append(&labels, fmt.tprintf("  %d %s  ", i + 1, title))
 	}
 	// on the right: one dot per node in its state's color, the current one ringed
@@ -821,7 +821,7 @@ refresh_diffs :: proc(app: ^App) {
 	oldest: ^Workspace
 	for ws in app.spaces {
 		if time.tick_since(ws.diff_at) < 3 * time.Second do continue
-		if oldest == nil || time.tick_diff(ws.diff_at, oldest.diff_at) < 0 do oldest = ws
+		if oldest == nil || time.tick_diff(ws.diff_at, oldest.diff_at) > 0 do oldest = ws
 	}
 	if oldest == nil do return
 	oldest.diff_at = time.tick_now()

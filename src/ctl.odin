@@ -869,9 +869,13 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		open_node(app, ws)
 		return done()
 	case "history":
-		limit_s, _ := option(&args, "--limit")
-		limit, lok := strconv.parse_int(limit_s, 10)
-		if !lok do limit = 20
+		limit_s, has_limit := option(&args, "--limit")
+		limit := 20
+		if has_limit {
+			v, vok := strconv.parse_int(limit_s, 10)
+			if !vok || v < 1 do return fail("bad --limit")
+			limit = v
+		}
 		h := ws.history[max(len(ws.history) - limit, 0):]
 		if as_json {
 			Entry :: struct {
@@ -897,6 +901,12 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		rest = args[1:]
 		if len(rest) < 1 do return fail("usage: ask NODE QUESTION [--options A,B] [--timeout S]")
 		if ws.ask.serial != 0 do return fail("node %s is already asking", string(ws.name[:]))
+		deadline: time.Tick
+		if has_timeout {
+			secs, sok := strconv.parse_f64(timeout_s)
+			if !sok || !(secs > 0 && secs <= 86400 * 365) do return fail("bad --timeout")
+			deadline = time.tick_add(time.tick_now(), time.Duration(secs * f64(time.Second)))
+		}
 		app.ask_seq += 1
 		q := &ws.ask
 		q.serial = app.ask_seq
@@ -909,12 +919,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 				if o != "" && len(q.options) < 9 do append(&q.options, strings.clone(o))
 			}
 		}
-		w := Ctl_Waiter{node = ws.id, ask = q.serial, result = -1}
-		if has_timeout {
-			secs, sok := strconv.parse_f64(timeout_s)
-			if !sok || secs <= 0 do return fail("bad --timeout")
-			w.deadline = time.tick_add(time.tick_now(), time.Duration(secs * f64(time.Second)))
-		}
+		w := Ctl_Waiter{node = ws.id, ask = q.serial, deadline = deadline, result = -1}
 		ws.attention = true
 		set_note(ws, string(q.text[:]))
 		emit_event(app, "permission" if permission else "ask", ws, string(q.text[:]))
@@ -1225,7 +1230,7 @@ ctl_socket_paths :: proc() -> []string {
 	if fis, err := os.read_all_directory_by_path(integration_dir(), context.temp_allocator); err == nil {
 		for fi in fis do if strings.has_prefix(fi.name, "ctl-") && strings.has_suffix(fi.name, ".sock") do append(&found, Found{fi.fullpath, fi.modification_time})
 	}
-	slice.sort_by(found[:], proc(a, b: Found) -> bool {return time.diff(b.at, a.at) < 0})
+	slice.sort_by(found[:], proc(a, b: Found) -> bool {return time.diff(b.at, a.at) > 0})
 	for f in found do append(&out, f.path)
 	return out[:]
 }

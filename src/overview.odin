@@ -42,6 +42,7 @@ Overview :: struct {
 	},
 	edit:      [dynamic]u8,
 	close_at:  time.Tick, // first press of a two step close
+	close_id:  int,
 	hide_history: bool,
 	answering:    bool, // typing a free text answer for the selected node
 	hover:        int, // node under the mouse
@@ -407,15 +408,16 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 	case glfw.KEY_X, glfw.KEY_DELETE:
 		// closing kills the shells, so it takes a second press
 		if sel == nil do return
-		if ov.close_at != {} && time.tick_since(ov.close_at) < 2 * time.Second {
+		if ov.close_id == sel.id && ov.close_at != {} && time.tick_since(ov.close_at) < 2 * time.Second {
 			ov.close_at = {}
+			ov.close_id = 0
 			close_space(app, sel)
 			ov.sel = cur_space(app)
 			if len(app.spaces) == 0 do ov.open = false
 		} else {
 			ov.close_at = time.tick_now()
-			clear(&sel.note)
-			append(&sel.note, "press x again to close this node")
+			ov.close_id = sel.id
+			set_note(sel, "press x again to close this node")
 		}
 	}
 }
@@ -656,8 +658,23 @@ run_after_edges :: proc(app: ^App, ws: ^Workspace, code: int) {
 
 card_w :: proc(app: ^App) -> f32 {return CARD_W * ov_scale(app)}
 
+// trims s to at most max_runes runes on a UTF-8 boundary, optionally ending with an ellipsis
+truncate_runes :: proc(s: string, max_runes: int, ellipsis := false) -> string {
+	if max_runes <= 0 do return ""
+	count := 0
+	cut := 0
+	for _, i in s {
+		if count == max_runes {
+			return fmt.tprintf("%s…", s[:cut]) if ellipsis else s[:i]
+		}
+		if ellipsis && count == max_runes - 1 do cut = i
+		count += 1
+	}
+	return s
+}
+
 short_age :: proc(d: time.Duration) -> string {
-	s := int(d / time.Second)
+	s := max(int(d / time.Second), 0)
 	switch {
 	case s < 60:
 		return fmt.tprintf("%ds ago", s)

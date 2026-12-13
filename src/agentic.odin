@@ -114,6 +114,18 @@ goal_add :: proc(app: ^App, ws: ^Workspace, text, cmd: string, max_rounds: int, 
 }
 
 @(private = "file")
+drop_goal_edge :: proc(app: ^App, agent, check: int) {
+	for g in app.goals do if !g.done && g.agent == agent && g.check == check do return
+	#reverse for &e, i in app.edges {
+		if e.from == agent && e.to == check && e.kind == .After {
+			delete(e.command)
+			ordered_remove(&app.edges, i)
+		}
+	}
+	app.dirty = true
+}
+
+@(private = "file")
 goal_notice :: proc(app: ^App, kind: string, ws: ^Workspace) {
 	if kind != "finished" do return
 	for &g in app.goals {
@@ -121,10 +133,12 @@ goal_notice :: proc(app: ^App, kind: string, ws: ^Workspace) {
 		agent := space_of(app, g.agent)
 		if agent == nil {
 			g.done = true
+			drop_goal_edge(app, g.agent, g.check)
 			continue
 		}
 		if ws.exit_code == 0 {
 			g.done = true
+			drop_goal_edge(app, g.agent, g.check)
 			set_note(agent, fmt.tprintf("goal met: %s", g.text))
 			emit_event(app, "goal", agent, fmt.tprintf("met: %s", g.text))
 			continue
@@ -132,6 +146,7 @@ goal_notice :: proc(app: ^App, kind: string, ws: ^Workspace) {
 		g.rounds += 1
 		if g.rounds >= g.max {
 			g.done = true
+			drop_goal_edge(app, g.agent, g.check)
 			agent.attention = true
 			set_note(agent, fmt.tprintf("goal gave up after %d rounds", g.rounds))
 			emit_event(app, "goal", agent, fmt.tprintf("gave up after %d rounds: %s", g.rounds, g.text))
@@ -208,7 +223,9 @@ changed_files :: proc(dir: string) -> []string {
 	base := git.merge_base(dir, git.default_base(dir))
 	out, code := git.run_capture({"git", "-C", dir, "diff", "--name-only", base})
 	if code != 0 do return nil
-	return strings.split_lines(strings.trim_space(out), context.temp_allocator)
+	trimmed := strings.trim_space(out)
+	if trimmed == "" do return nil
+	return strings.split_lines(trimmed, context.temp_allocator)
 }
 
 agentic_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
@@ -247,7 +264,7 @@ trigger_free :: proc(t: Trigger) {
 trigger_add :: proc(app: ^App, id: int, kind, arg: string, action: []string) -> (int, string) {
 	if len(action) == 0 do return 0, "a trigger needs a ctl command to run"
 	for r in RULE_REFUSED do if action[0] == r do return 0, fmt.tprintf("%s cannot run from a trigger", r)
-	t := Trigger{kind = strings.clone(kind), arg = strings.clone(arg)}
+	t: Trigger
 	switch kind {
 	case "change":
 		if !os.is_dir(arg) && !os.exists(arg) do return 0, fmt.tprintf("no such path %q", arg)
@@ -262,6 +279,8 @@ trigger_add :: proc(app: ^App, id: int, kind, arg: string, action: []string) -> 
 	case:
 		return 0, "kind must be change, every or ci"
 	}
+	t.kind = strings.clone(kind)
+	t.arg = strings.clone(arg)
 	t.id = id if id > 0 else app.trigger_seq + 1
 	app.trigger_seq = max(app.trigger_seq, t.id)
 	t.action = make([]string, len(action))
@@ -277,9 +296,17 @@ probe_out :: proc(t: ^Trigger) -> string {
 
 // probes run in the background and leave their findings in a file, so the window never waits on git or gh
 @(private = "file")
-PROBE_CHANGE :: `cd "$1" 2>/dev/null || exit 0
-if [ -f "$2" ]; then find . -newer "$2" -type f -not -path './.git/*' -not -path '*/node_modules/*' -not -path '*/target/*' 2>/dev/null | head -20; fi
-touch "$2"`
+PROBE_CHANGE :: `if [ -d "$1" ]; then
+	cd -- "$1" 2>/dev/null || exit 0
+	if [ -f "$2" ]; then find . -newer "$2" -type f -not -path './.git/*' -not -path '*/node_modules/*' -not -path '*/target/*' 2>/dev/null | head -20; fi
+elif [ -e "$1" ]; then
+	p=$1
+	case "$p" in /*|./*) ;; *) p="./$p" ;; esac
+	if [ -f "$2" ]; then find -H "$p" -maxdepth 0 -newer "$2" 2>/dev/null; fi
+else
+	exit 0
+fi
+touch -- "$2"`
 
 @(private = "file")
 PROBE_CI :: `cd "$1" 2>/dev/null || exit 0
