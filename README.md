@@ -12,7 +12,7 @@
 
 </div>
 
-<img src="assets/demo.gif" alt="One request to Claude Code: it opens two worker agents on their own worktrees, asks before merging, then serves the site" width="100%">
+<img src="assets/demo.gif" alt="One prompt to Claude Code starts a flow: three Claude workers build on their own worktrees, their commands are approved from the overview cards, then the branches merge after a yes" width="100%">
 
 Talk to one agent and watch the rest on one canvas. It opens workers on their own git
 worktrees, runs tests and servers in nodes you can see, and asks you before it merges.
