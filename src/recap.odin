@@ -69,6 +69,9 @@ recap_note :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 		e.kind, e.text = .Failed, fmt.aprintf("%s exited %d", name, ws.exit_code)
 	case "opened":
 		e.kind, e.text = .Opened, fmt.aprintf("%s opened", name)
+	case "flow":
+		e.kind = .Goal_Met if strings.has_suffix(extra, "done") else .Goal_Failed
+		e.text = fmt.aprintf("flow %s", extra)
 	case "goal":
 		e.kind = .Goal_Met if strings.has_prefix(extra, "met") else .Goal_Failed
 		e.text = fmt.aprintf("%s goal %s", name, extra)

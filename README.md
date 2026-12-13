@@ -46,6 +46,7 @@ untouched.
 - Every agent turn is saved; <kbd>d</kbd> on the overview shows what the last one changed.
 - Start votty inside a project and its nodes come back, agents included, right where their conversation was.
 - A desktop notification tells you when a node needs you or every agent is done.
+- Flow files describe a whole job as stages of agents, commands and approvals: fan out over a plan, keep the best of N tries, land branches through a merge queue, and pick up where they were after a restart. `votty ctl flow run feature.flow "rate limit the API"`.
 - Come back after a while and a card sums up what happened: turns, tokens, new nodes, failures and what still waits for you.
 - `votty ctl record start` films the overview; `record stop demo.gif` turns it into a sped up GIF or MP4.
 - Agents start agents with `votty ctl spawn`, keep going until a check passes with `votty ctl goal`, and react on their own: a cheap `watcher` agent handles stuck nodes and failures, and `votty ctl trigger` starts work when files change, on a schedule or when CI fails.
@@ -60,7 +61,7 @@ untouched.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Q</kbd> | New / close tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | Split right / down |
 
-Scripts can drive it too: `votty ctl help` lists every command. Settings live in
+Scripts can drive it too: `votty ctl help` lists every command. `votty --headless` starts it without a window; `votty ctl show` brings the window up. Settings live in
 `~/.config/votty/config` and reload live; `votty ctl config init` writes a commented one.
 
 ## Licence

@@ -206,7 +206,7 @@ rollback :: proc(dir: string, node: int, sha: string) -> string {
 }
 
 // merges a node's worktree branch into the branch its main checkout has out
-merge_worktree :: proc(dir, into: string) -> (top, branch, err: string) {
+merge_worktree :: proc(dir, into: string, rebase := false) -> (top, branch, err: string) {
 	code: int
 	top, code = run_capture({"git", "-C", dir, "rev-parse", "--show-toplevel"})
 	if code != 0 do return "", "", "not a git repository"
@@ -220,6 +220,14 @@ merge_worktree :: proc(dir, into: string) -> (top, branch, err: string) {
 	target := git_branch(main)
 	if into != "" && into != target do return "", "", fmt.tprintf("the main checkout has %s out, not %s", target, into)
 	if dirty, _ := run_capture({"git", "-C", main, "status", "--porcelain", "--untracked-files=no"}); dirty != "" do return "", "", "the main checkout has uncommitted changes"
+	// a merge queue puts each branch on top of what landed before it
+	if rebase {
+		if _, rcode := run_capture({"git", "-C", top, "rebase", target}); rcode != 0 {
+			conflicts, _ := run_capture({"git", "-C", top, "diff", "--name-only", "--diff-filter=U"})
+			run_capture({"git", "-C", top, "rebase", "--abort"})
+			return "", "", fmt.tprintf("rebasing %s onto %s conflicts in:\n%s", branch, target, conflicts)
+		}
+	}
 	if out, mcode := run_capture({"git", "-C", main, "merge", "--no-ff", "--no-edit", branch}); mcode != 0 {
 		conflicts, _ := run_capture({"git", "-C", main, "diff", "--name-only", "--diff-filter=U"})
 		run_capture({"git", "-C", main, "merge", "--abort"})

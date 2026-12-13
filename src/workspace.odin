@@ -62,6 +62,8 @@ Workspace :: struct {
 	inbox:      [dynamic]string, // messages from other nodes the agent has not seen yet
 	trust_until: time.Tick, // a spawned agent's folder trust question is answered until then
 	recap_tokens: int, // tokens already counted in the recap
+	result:       [dynamic]u8, // what the node hands to the next stage, usually JSON
+	result_seq:   int,
 }
 
 Agent_State :: enum u8 {
@@ -175,6 +177,7 @@ stuck :: proc(app: ^App, ws: ^Workspace, why: string) {
 // checks every node's watch limits
 watch_tick :: proc(app: ^App) {
 	triggers_tick(app)
+	flows_tick(app)
 	record_tick(app)
 	for ws in app.spaces {
 		if ws.screen_agent do screen_state(app, ws)
@@ -341,6 +344,7 @@ free_space :: proc(ws: ^Workspace) {
 	delete(ws.resume)
 	for m in ws.inbox do delete(m)
 	delete(ws.inbox)
+	delete(ws.result)
 	free(ws)
 }
 
