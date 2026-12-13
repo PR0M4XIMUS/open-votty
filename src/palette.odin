@@ -105,7 +105,7 @@ items :: proc(app: ^App) -> []Pal_Item {
 		for pr in projects_list() {
 			path := pr.root
 			if strings.has_prefix(path, home) do path = fmt.tprintf("~%s", path[len(home):])
-			hint := fmt.tprintf("%d node%s · %s ago", pr.nodes, "" if pr.nodes == 1 else "s", short_duration(time.since(pr.used)))
+			hint := fmt.tprintf("%d node%s · %s", pr.nodes, "" if pr.nodes == 1 else "s", short_age(time.since(pr.used)))
 			if pr.root == app.project do hint = "this window"
 			it := Pal_Item{label = fmt.tprintf("%s  %s", filepath.base(pr.root), path), hint = hint, kind = .Project, args = slice.clone([]string{pr.root}, context.temp_allocator), color = u.green}
 			it.score = fuzzy(q, it.label)
