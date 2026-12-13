@@ -33,6 +33,7 @@ Ctl_Waiter :: struct {
 	finished: int, // the node's finish count when the wait began
 	idle:     time.Duration, // resolve once the node has been quiet this long
 	ask:      u64, // question serial this waiter wants the answer to
+	result:   int, // resolve once the node's result_seq passes this; -1 does not wait for a result
 	deadline: time.Tick,
 }
 
@@ -259,6 +260,7 @@ emit_event :: proc(app: ^App, kind: string, ws: ^Workspace, extra := "") {
 	desktop_notice(app, kind, ws, extra)
 	agentic_notice(app, kind, ws, extra)
 	recap_note(app, kind, ws, extra)
+	flow_notice(app, kind, ws, extra)
 	c := &app.ctl
 	if len(c.subs) == 0 do return
 	Event :: struct {
@@ -340,6 +342,11 @@ ctl_resolve :: proc(app: ^App) {
 			}
 		case w.idle > 0 && time.tick_since(last_output(ws)) >= w.idle:
 			reply(w.conn, true, "idle")
+		case w.result >= 0 && w.ask == 0 && w.idle == 0 && w.finished < 0:
+			if ws.result_seq <= w.result {
+				if w.deadline != {} && time.tick_diff(w.deadline, time.tick_now()) > 0 do reply(w.conn, false, "timeout")
+				else do continue
+			} else do reply(w.conn, true, string(ws.result[:]))
 		case w.idle == 0 && ws.finished > w.finished:
 			reply(w.conn, ws.exit_code == 0, fmt.tprintf("exit %d", ws.exit_code))
 		case w.deadline != {} && time.tick_diff(w.deadline, time.tick_now()) > 0:
@@ -512,6 +519,12 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   send NODE TEXT [--enter] [--wait]      type into a node; TEXT - reads stdin;
                                          --wait returns when that command finishes
   paste NODE TEXT                        bracketed paste into a node
+  flow run FILE TASK [--priority N] [--lead NODE]
+                                         run a flow file: stages of agents, commands and questions
+  flow check FILE | flow list | flow show ID | flow pause|resume|stop ID | flow max N
+                                         check a file, follow flows, limit agents across all flows
+  result set NODE TEXT | result get NODE what a node hands on, usually JSON; wait NODE --result waits for it
+  show | hide                            show or hide the window of a votty started with --headless
   recap [--since 30m] [--show]           what happened while you were away (the card votty shows when you return)
   record start [--every 2s] | record stop FILE.gif|FILE.mp4 [--fps 10] | record status
                                          film the overview and turn it into a sped up GIF or video
@@ -716,6 +729,25 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 		return agentic_command(app, raw[0], &args)
 	case "record":
 		return recording_command(app, &args)
+	case "flow":
+		return flow_command(app, &args)
+	case "show", "hide":
+		if raw[0] == "show" {glfw.ShowWindow(app.win)} else {glfw.HideWindow(app.win)}
+		return done()
+	case "result":
+		if len(args) < 2 || (args[0] != "set" && args[0] != "get") do return fail("usage: result set NODE TEXT | result get NODE")
+		ws := node_arg(app, args[1])
+		if ws == nil do return fail("no such node %q", args[1])
+		if args[0] == "get" do return done(string(ws.result[:]))
+		text := strings.join(args[2:], " ", context.temp_allocator)
+		if t := strings.trim_space(text); strings.has_prefix(t, "{") || strings.has_prefix(t, "[") {
+			if _, jerr := json.parse_string(t, allocator = context.temp_allocator); jerr != nil do return fail("the result looks like JSON but does not parse: %v", jerr)
+		}
+		clear(&ws.result)
+		append(&ws.result, text)
+		ws.result_seq += 1
+		emit_event(app, "result", ws, text)
+		return done()
 	case "recap":
 		show := flag(&args, "--show")
 		since := app.away_from if app.away_from != {} else app.present_at
@@ -887,7 +919,7 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 				if o != "" && len(q.options) < 9 do append(&q.options, strings.clone(o))
 			}
 		}
-		w := Ctl_Waiter{node = ws.id, ask = q.serial, deadline = deadline}
+		w := Ctl_Waiter{node = ws.id, ask = q.serial, deadline = deadline, result = -1}
 		ws.attention = true
 		set_note(ws, string(q.text[:]))
 		emit_event(app, "permission" if permission else "ask", ws, string(q.text[:]))
@@ -981,8 +1013,9 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "merge":
 		into, _ := option(&args, "--into")
 		keep := flag(&args, "--keep")
+		rebase := flag(&args, "--rebase")
 		if !flag(&args, "--yes") do return fail("merge needs the user's approval: votty ctl merge asks for it, --yes skips asking")
-		top, branch, err := git.merge_worktree(node_dir(ws), into)
+		top, branch, err := git.merge_worktree(node_dir(ws), into, rebase)
 		if err != "" {
 			ws.attention = true
 			set_note(ws, strings.split_lines(err, context.temp_allocator)[0])
@@ -1072,7 +1105,8 @@ ctl_handle :: proc(app: ^App, raw: []string) -> Ctl_Result {
 	case "wait":
 		timeout_s, has_timeout := option(&args, "--timeout")
 		idle_s, has_idle := option(&args, "--idle")
-		w := Ctl_Waiter{node = ws.id, finished = ws.finished}
+		w := Ctl_Waiter{node = ws.id, finished = ws.finished, result = -1}
+		if flag(&args, "--result") do w.finished, w.result = -1, ws.result_seq
 		if has_timeout {
 			secs, sok := strconv.parse_f64(timeout_s)
 			if !sok || secs < 0 do return fail("bad --timeout")
@@ -1253,6 +1287,19 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 		fixed := slice.clone(args, context.temp_allocator)
 		fixed[2] = fmt.tprintf("%s/%s", cwd, args[2])
 		args = fixed
+	}
+	if len(args) > 2 && args[0] == "flow" && (args[1] == "run" || args[1] == "check") {
+		fixed := make([dynamic]string, context.temp_allocator)
+		append(&fixed, ..args)
+		if !strings.has_prefix(args[2], "/") {
+			cwd, _ := os.get_working_directory(context.temp_allocator)
+			fixed[2] = fmt.tprintf("%s/%s", cwd, args[2])
+		}
+		node := os.get_env("VOTTY_NODE", context.temp_allocator)
+		has_lead := false
+		for a in args do if a == "--lead" do has_lead = true
+		if args[1] == "run" && node != "" && !has_lead do append(&fixed, "--lead", node)
+		args = fixed[:]
 	}
 	if len(args) > 1 && args[0] == "msg" {
 		if node := os.get_env("VOTTY_NODE", context.temp_allocator); node != "" {
@@ -1442,8 +1489,8 @@ desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 	switch kind {
 	case "attention", "stuck", "ask", "notify", "permission":
 		spawn_detached({"notify-send", "-a", "votty", "-u", "critical", fmt.tprintf("%s needs you", name), extra})
-	case "goal":
-		spawn_detached({"notify-send", "-a", "votty", fmt.tprintf("%s goal", name), extra})
+	case "goal", "flow":
+		spawn_detached({"notify-send", "-a", "votty", fmt.tprintf("%s %s", name, kind), extra})
 	case "finished":
 		if ws.agent_at == .None do return
 		for o in app.spaces do if o.agent_at == .Working do return

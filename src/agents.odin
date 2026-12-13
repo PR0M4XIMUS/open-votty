@@ -56,6 +56,22 @@ every node live on the overview, with its state: running, done, failed or waitin
    and on yes ` + "`votty ctl merge NAME --yes`" + `. It refuses uncommitted work; have the worker commit.
 8. **Report** in a few lines what each worker did and what is merged.
 
+## Flows
+
+For a job with fixed steps, write a flow file and run it with ` + "`votty ctl flow run FILE \"<task>\"`" + `:
+` + "```" + `
+limit 3
+stage plan   -- "Split {task} into independent parts. votty ctl result set self '{\"items\":[...]}'"
+stage build  each=plan worktree check="make test" retries=3 -- "Do {item}, part of {task}. Commit when done."
+stage review each=build agent=codex -- "Review the changes of node {node} (votty ctl diff {node})."
+stage ok     needs=review ask="Merge every part of {task}?"
+stage land   each=build needs=ok serial run="votty ctl merge {node} --yes --rebase" retries=1 onfail="Rebase this branch onto main and resolve the conflicts, then commit."
+` + "```" + `
+A stage runs once its needs and its each= stage are done. ` + "`each=STAGE`" + ` gives one instance per node of
+that stage, or per entry of its result's items; ` + "`each=list:a,b`" + ` and ` + "`each=cmd:SHELL`" + ` (one per output line)
+work too. ` + "`best=3`" + ` runs three copies and keeps the smallest change that passed. ` + "`votty ctl flow show ID`" + `
+follows it. When you are a worker, end with ` + "`votty ctl result set self '<json>'`" + `.
+
 ## Running things
 
 - Builds, test suites and servers go in their own node, never in yours:
@@ -79,6 +95,8 @@ every node live on the overview, with its state: running, done, failed or waitin
 | ` + "`send NODE TEXT [--enter] [--wait]`" + ` / ` + "`paste NODE TEXT`" + ` | type into a node |
 | ` + "`spawn NAME TASK [--worktree] [--with codex] [--lead NODE]`" + ` | start an agent on a task |
 | ` + "`goal NODE TEXT --check CMD [--max N]`" + ` | keep an agent going until CMD passes |
+| ` + "`flow run FILE TASK`" + ` / ` + "`flow show ID`" + ` | run and follow a flow file |
+| ` + "`result set self TEXT`" + ` / ` + "`result get NODE`" + ` / ` + "`wait NODE --result`" + ` | hand a result on, read it, wait for it |
 | ` + "`watcher`" + ` | a cheap agent that reacts to stuck nodes, failures and overlapping edits |
 | ` + "`trigger add change PATH\\|every 1h\\|ci -- CMD`" + ` | run a ctl command on file changes, a schedule or failed CI |
 | ` + "`msg NODE TEXT`" + ` | message an agent node, delivered between its steps |
@@ -282,8 +300,8 @@ CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-serv
 OPENCODE_TOOLS :: "auth|run|serve|service|api|debug|plugin|mcp|models|session|stats|upgrade|update|uninstall|acp|machine|pair|reload|mini"
 
 // read only votty commands claude may run without asking
-CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan", "spawn", "goal"}
-CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff", "plan_add", "plan_done", "plan_list", "spawn", "goal"}
+CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan", "spawn", "goal", "result", "flow"}
+CODEX_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board_set", "board_get", "board_list", "notify", "ask", "task_add", "task_list", "task_claim", "task_done", "task_fail", "checkpoints", "msg", "diff", "plan_add", "plan_done", "plan_list", "spawn", "goal", "result_set", "result_get", "flow_run", "flow_show"}
 
 self_exe :: proc() -> string {
 	buf: [4096]u8

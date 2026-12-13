@@ -405,12 +405,11 @@ draw_question :: proc(app: ^App, u: Ui, ws: ^Workspace, x, y, w, h: f32) {
 
 sidebar_width :: proc(app: ^App, w: int) -> f32 {
 	if app.ov.hide_history do return 0
-	if len(app.plan) == 0 && len(app.tasks) == 0 && len(app.board) == 0 && len(app.rules) == 0 && (app.ov.sel == nil || len(app.ov.sel.history) == 0) do return 0
+	if len(app.flows) == 0 && len(app.plan) == 0 && len(app.tasks) == 0 && len(app.board) == 0 && len(app.rules) == 0 && (app.ov.sel == nil || len(app.ov.sel.history) == 0) do return 0
 	return min(f32(w) * 0.32, f32(app.f.cell_w * 54)) + 24
 }
 
 // a section title sits on a rule, like a box drawing heading
-@(private = "file")
 section :: proc(app: ^App, u: Ui, x0, x1: f32, y: ^f32, title, count: string, color: u32, a: f32) {
 	r := &app.r
 	f := &app.f
@@ -441,6 +440,7 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	if len(app.tasks) > 0 do need += sec + lh * f32(len(app.tasks))
 	if notes > 0 do need += sec + lh * f32(notes)
 	if len(app.rules) > 0 do need += sec + lh * f32(len(app.rules))
+	if len(app.flows) > 0 do need += (sec + 8) * f32(len(app.flows)) + lh * f32(flows_rows(app))
 	if ws := app.ov.sel; ws != nil && len(ws.history) > 0 do need += sec + lh * f32(len(ws.history))
 	bottom := min(f32(h) - f32(f.cell_h) - 24, py + need)
 	gfx.push_rect(r, px, py, pw, bottom - py, gfx.pack(u.card, 0.97 * a))
@@ -450,6 +450,7 @@ draw_sidebar :: proc(app: ^App, u: Ui, w, h: int, a: f32) {
 	y := py + 8
 	room :: proc(y, bottom, lh: f32) -> bool {return y + lh < bottom - 4}
 
+	if len(app.flows) > 0 do draw_flows(app, x0, x1, &y, bottom, lh, a)
 	if len(app.plan) > 0 {
 		left := 0
 		for p in app.plan do if !p.done do left += 1

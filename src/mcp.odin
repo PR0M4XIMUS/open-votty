@@ -50,7 +50,7 @@ MCP_TOOLS := [?]Mcp_Tool {
 			{"lines", "integer", "the last N lines", "--lines", false},
 			{"since", "integer", "lines after this cursor", "--since", false},
 		}},
-	{"wait", "block until the node's next command finishes or it is quiet", {"wait"}, {NODE, {"idle", "number", "seconds of quiet that count as done", "--idle", false}, {"timeout", "number", "give up after seconds", "--timeout", false}}},
+	{"wait", "block until the node's next command finishes or it is quiet", {"wait"}, {NODE, {"idle", "number", "seconds of quiet that count as done", "--idle", false}, {"result", "boolean", "wait for the node's next result instead", "--result", false}, {"timeout", "number", "give up after seconds", "--timeout", false}}},
 	{"notify", "flag a node as needing the user, with a message", {"notify"}, {NODE, {"text", "string", "message", "", true}}},
 	{"spawn", "start an agent on a task, optionally on its own git worktree; a running agent of that name gets the task as a message", {"spawn"}, {
 			{"name", "string", "node name", "", true},
@@ -75,6 +75,10 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"plan_add", "add an item to the plan checklist on the overview", {"plan", "add"}, {{"text", "string", "the item", "", true}, {"node", "string", "node doing it; merging it ticks the item", "--node", false}}},
 	{"plan_done", "tick a plan item", {"plan", "done"}, {{"n", "integer", "item number", "", true}}},
 	{"plan_list", "the plan checklist", {"plan", "list"}, {}},
+	{"result_set", "leave this node's result for the stages or lead that wait on it, usually JSON", {"result", "set"}, {NODE, {"text", "string", "the result", "", true}}},
+	{"result_get", "a node's result", {"result", "get"}, {NODE}},
+	{"flow_run", "run a flow file of stages: agents, commands and questions", {"flow", "run"}, {{"file", "string", "absolute path of the .flow file", "", true}, {"task", "string", "what the flow works on", "", true}, {"priority", "integer", "higher runs first when agents are limited", "--priority", false}}},
+	{"flow_show", "a flow's stages and their instances", {"flow", "show"}, {{"id", "string", "flow id or name", "", true}}},
 	{"link", "add an edge: pipe, or after with the command to run in the target", {"link"}, {
 			{"from", "string", "source node", "", true},
 			{"to", "string", "target node", "", true},

@@ -92,7 +92,6 @@ session_migrate :: proc() {
 	os.rename(old, fmt.tprintf("%s.old", old))
 }
 
-@(private = "file")
 field :: proc(sb: ^strings.Builder, s: string) {
 	strings.write_byte(sb, '\t')
 	for i in 0 ..< len(s) {
@@ -109,7 +108,6 @@ field :: proc(sb: ^strings.Builder, s: string) {
 	}
 }
 
-@(private = "file")
 unfield :: proc(s: string) -> string {
 	if strings.index_byte(s, '\\') < 0 do return s
 	sb := strings.builder_make(context.temp_allocator)
@@ -233,6 +231,7 @@ session_save :: proc(app: ^App) {
 		for a in t.action do field(&sb, a)
 		strings.write_byte(&sb, '\n')
 	}
+	flows_save(app, &sb)
 	for r in app.rules {
 		fmt.sbprintf(&sb, "rule\t%d", r.id)
 		field(&sb, r.event)
@@ -381,6 +380,8 @@ session_load :: proc(app: ^App) -> bool {
 			t.result = strings.clone(unfield(f[7]))
 			for w, st in TASK_WORDS do if w == f[2] do t.state = st
 			t.node, _ = strconv.parse_int(f[3])
+		case "flow", "finst", "flowmax":
+			flows_load_line(app, f)
 		case "rule":
 			if len(f) < 7 do continue
 			id, ok := strconv.parse_int(f[1])

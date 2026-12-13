@@ -94,8 +94,9 @@ goals_free :: proc(app: ^App) {
 	delete(app.goals)
 }
 
-goal_add :: proc(app: ^App, ws: ^Workspace, text, cmd: string, max_rounds: int) -> string {
-	if ws.agent_at == .None do return fmt.tprintf("node %s runs no agent", string(ws.name[:]))
+// quiet: the agent was told about the check in its first prompt, and may not have started yet
+goal_add :: proc(app: ^App, ws: ^Workspace, text, cmd: string, max_rounds: int, quiet := false) -> string {
+	if !quiet && ws.agent_at == .None do return fmt.tprintf("node %s runs no agent", string(ws.name[:]))
 	name := fmt.tprintf("%s check", string(ws.name[:]))
 	check := node_arg(app, name)
 	if check == nil {
@@ -105,6 +106,7 @@ goal_add :: proc(app: ^App, ws: ^Workspace, text, cmd: string, max_rounds: int) 
 	}
 	add_edge(app, ws.id, check.id, .After, cmd)
 	append(&app.goals, Goal{ws.id, check.id, strings.clone(text), strings.clone(cmd), max_rounds, 0, false})
+	if quiet do return ""
 	append(&ws.inbox, fmt.aprintf("[votty goal] %s\nAfter each of your turns votty runs `%s` in node %s; when it fails you get its output as a message. Keep going until it passes. Use workers (votty ctl spawn) for parts that can run in parallel.", text, cmd, name))
 	deliver_inbox(app, ws)
 	set_note(ws, fmt.tprintf("goal: %s", text))

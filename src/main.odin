@@ -89,6 +89,10 @@ App :: struct {
 	present_at:  time.Tick,
 	away_from:   time.Tick, // when the window lost focus
 	rec:         Recorder,
+	flows:       [dynamic]Flow,
+	flow_seq:    int,
+	flow_max:    int, // agents and commands all flows may run at once; 0 is no limit
+	headless:    bool,
 	trigger_seq: int,
 	tasks:       [dynamic]Task,
 	task_seq:    int,
@@ -579,7 +583,7 @@ draw_ask_banner :: proc(app: ^App, ws: ^Workspace, w: int) {
 }
 
 usage :: proc() {
-	fmt.eprintln("usage: votty [-c config] [-o key=value]... [-e command args...]\n       votty ctl COMMAND...   (votty ctl help)")
+	fmt.eprintln("usage: votty [-c config] [-o key=value]... [--headless] [-e command args...]\n       votty ctl COMMAND...   (votty ctl help)")
 	os.exit(2)
 }
 
@@ -624,6 +628,8 @@ main :: proc() {
 			if i + 1 >= len(args) do usage()
 			i += 1
 			append(&app.overrides, strings.clone(args[i]))
+		case "--headless":
+			app.headless = true
 		case "-e":
 			if i + 1 >= len(args) do usage()
 			app.command = args[i + 1:]
@@ -663,6 +669,8 @@ main :: proc() {
 	glfw.WindowHint(glfw.SCALE_TO_MONITOR, true)
 	if app.cfg.opacity < 1 do glfw.WindowHint(glfw.TRANSPARENT_FRAMEBUFFER, true)
 
+	// a headless votty keeps its window hidden until votty ctl show
+	if app.headless do glfw.WindowHint(glfw.VISIBLE, false)
 	app.win = glfw.CreateWindow(960, 600, "votty", nil, nil)
 	if app.win == nil {
 		fmt.eprintln("votty: cannot create window")
@@ -741,6 +749,7 @@ main :: proc() {
 		goals_free(app)
 		triggers_free(app)
 		recap_free(app)
+		flows_free(app)
 	}
 	app.blink_on = true
 	app.focused = true
