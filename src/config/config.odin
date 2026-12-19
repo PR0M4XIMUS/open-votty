@@ -700,9 +700,13 @@ config_save :: proc(path, key, value: string) -> string {
 	// a dotfile symlink stays a symlink: the rename happens next to its target
 	real := path
 	if abs, err := os.get_absolute_path(path, context.temp_allocator); err == nil do real = abs
+	resolved := false
 	for _ in 0 ..< 16 {
 		target, err := os.read_link(real, context.temp_allocator)
-		if err != nil do break
+		if err != nil {
+			resolved = true
+			break
+		}
 		if !strings.has_prefix(target, "/") {
 			dir := real[:max(strings.last_index_byte(real, '/'), 0)]
 			target = fmt.tprintf("%s/%s", dir, target)
@@ -713,6 +717,7 @@ config_save :: proc(path, key, value: string) -> string {
 			real = target
 		}
 	}
+	if !resolved do return fmt.tprintf("too many symlinks resolving %s", path)
 	data, _ := os.read_entire_file(real, context.temp_allocator)
 	lines := strings.split(string(data), "\n", context.temp_allocator)
 	entry := fmt.tprintf("%s = %s", key, value)
